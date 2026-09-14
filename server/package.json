@@ -6,7 +6,10 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "nodemon server.js"
+    "dev": "nodemon server.js",
+    "db:init": "node scripts/runSql.js schema.sql",
+    "db:migrate": "node scripts/runSql.js migrations/001_text_game_ids.sql",
+    "db:seed": "node scripts/seedGames.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
