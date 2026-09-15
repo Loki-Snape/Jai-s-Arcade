@@ -1,15 +1,23 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Navbar from '../components/Navbar';
-import axiosClient from '../api/axiosClient';
+import { useAuth } from '../context/AuthContext';
 
-const initialForm = { username: '', email: '', password: '' };
+const initialForm = { username: '', password: '' };
 
 export default function Auth() {
   const [form, setForm] = useState(initialForm);
   const [mode, setMode] = useState('login');
   const [message, setMessage] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const navigate = useNavigate();
+  const { login, register, user, loading } = useAuth();
+
+  useEffect(() => {
+    if (!loading && user) {
+      navigate('/', { replace: true });
+    }
+  }, [loading, user, navigate]);
 
   const onChange = (event) => {
     setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
@@ -19,14 +27,29 @@ export default function Auth() {
     event.preventDefault();
     setMessage('');
 
+    const username = form.username.trim();
+    if (!/^[A-Za-z0-9_]{3,30}$/.test(username)) {
+      setMessage('Username must be 3 to 30 characters and contain only letters, numbers, or underscores');
+      return;
+    }
+
+    if (form.password.length < 6 || form.password.length > 72) {
+      setMessage('Password must be between 6 and 72 characters');
+      return;
+    }
+
+    setIsSubmitting(true);
     try {
-      const payload = mode === 'register' ? form : { email: form.email, password: form.password };
-      const response = await axiosClient.post(`/api/auth/${mode}`, payload);
-      window.localStorage.setItem('arcade_token', response.data.token);
-      setMessage('Authenticated successfully. Redirecting to lobby...');
+      if (mode === 'register') {
+        await register(username, form.password);
+      } else {
+        await login(username, form.password);
+      }
       navigate('/');
     } catch (error) {
-      setMessage(error.response?.data?.message || 'Authentication failed');
+      setMessage(error.message || 'Authentication failed');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -42,21 +65,15 @@ export default function Auth() {
         </div>
 
         <form onSubmit={onSubmit} className="auth-form">
-          {mode === 'register' && (
-            <label>
-              Username
-              <input name="username" value={form.username} onChange={onChange} autoComplete="username" />
-            </label>
-          )}
           <label>
-            Email
-            <input name="email" type="email" value={form.email} onChange={onChange} autoComplete="email" />
+            Username
+            <input name="username" value={form.username} onChange={onChange} autoComplete="username" />
           </label>
           <label>
             Password
             <input name="password" type="password" value={form.password} onChange={onChange} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} />
           </label>
-          <button type="submit" className="play-button">
+          <button type="submit" className="play-button" disabled={isSubmitting}>
             {mode === 'login' ? 'Login' : 'Register'}
           </button>
           {message && <p className="form-message">{message}</p>}
