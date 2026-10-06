@@ -9,7 +9,9 @@
     "dev": "nodemon server.js",
     "db:init": "node scripts/runSql.js schema.sql",
     "db:migrate": "node scripts/runSql.js migrations/001_text_game_ids.sql",
-    "db:seed": "node scripts/seedGames.js"
+    "db:seed": "node scripts/seedGames.js",
+    "db:cleanup-test": "node scripts/cleanupTestUsers.js",
+    "db:migrate:002": "node scripts/runSql.js migrations/002_add_email.sql"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

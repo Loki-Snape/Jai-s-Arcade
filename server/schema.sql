@@ -3,9 +3,15 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   username VARCHAR(100) NOT NULL UNIQUE,
+  email TEXT,
+  email_verified BOOLEAN NOT NULL DEFAULT FALSE,
   password_hash VARCHAR(255) NOT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower
+  ON users (lower(email))
+  WHERE email IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS games (
   id TEXT PRIMARY KEY,
