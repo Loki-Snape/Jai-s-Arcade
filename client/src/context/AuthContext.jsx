@@ -42,10 +42,10 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  const authenticate = async (endpoint, username, password) => {
+  const authenticate = async (endpoint, credentials) => {
     let data;
     try {
-      ({ data } = await axiosClient.post(`/api/auth/${endpoint}`, { username, password }));
+      ({ data } = await axiosClient.post(`/api/auth/${endpoint}`, credentials));
     } catch (error) {
       throw new Error(error.response?.data?.message || 'Authentication failed');
     }
@@ -56,8 +56,9 @@ export function AuthProvider({ children }) {
     setUser(data.user);
   };
 
-  const login = (username, password) => authenticate('login', username, password);
-  const register = (username, password) => authenticate('register', username, password);
+  const login = (identifier, password) => authenticate('login', { identifier, password });
+  const register = (username, email, password) =>
+    authenticate('register', { username, email, password });
 
   const logout = () => {
     clearToken();
