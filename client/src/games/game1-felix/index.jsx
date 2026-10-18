@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import axiosClient from '../../api/axiosClient.js';
+import { Link, useNavigate } from 'react-router-dom';
 import { game, startFelixGame } from './engine.js';
+import { useScoreSubmit } from '../../hooks/useScoreSubmit.js';
+
+const GAME_ID = game.id;
 
 function getModeDisplay(currentMode) {
   const modeMap = {
@@ -17,13 +19,24 @@ function getModeDisplay(currentMode) {
 export default function Game() {
   const canvasRef = useRef(null);
   const navigate = useNavigate();
-  const { gameId } = useParams();
   const [status, setStatus] = useState({
     score: 0,
     lives: 3,
     currentMode: 'MENU',
     opponentTickCount: 0
   });
+  const {
+    status: scoreStatus,
+    message: scoreMessage,
+    submitScore,
+    reset
+  } = useScoreSubmit(GAME_ID);
+
+  useEffect(() => {
+    if (['MENU', 'FELIX_MODE', 'RALPH_MODE'].includes(status.currentMode)) {
+      reset();
+    }
+  }, [status.currentMode, reset]);
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -33,23 +46,14 @@ export default function Game() {
     canvasRef.current.focus();
 
     let active = true;
-    const activeGameId = gameId || game?.id || '';
 
     const cleanup = startFelixGame(
       canvasRef.current,
-      async (finalScore) => {
-        if (!active || !activeGameId) {
+      (finalScore) => {
+        if (!active) {
           return;
         }
-
-        try {
-          await axiosClient.post('/api/scores', {
-            game_id: activeGameId,
-            score: finalScore
-          });
-        } catch (_error) {
-          // Ignore score submission failures so the end-state flow stays smooth.
-        }
+        submitScore(finalScore);
       },
       (nextStatus) => {
         if (active) {
@@ -64,7 +68,18 @@ export default function Game() {
         cleanup();
       }
     };
-  }, [gameId]);
+  }, []);
+
+  const scoreMessageStyle = {
+    textAlign: 'center',
+    fontFamily: 'monospace',
+    fontSize: '0.75rem',
+    color: scoreStatus === 'saved'
+      ? '#8ef08b'
+      : ['login_required', 'skipped', 'saving'].includes(scoreStatus)
+        ? '#fbbf24'
+        : '#fb7185'
+  };
 
   return (
     <main className="page-shell felix-cabinet-page">
@@ -75,6 +90,17 @@ export default function Game() {
         <div className="felix-scoreboard" aria-live="polite">
           {getModeDisplay(status.currentMode)} | SCORE: {status.score} | LIVES: {status.lives} | TICK: {status.opponentTickCount}
         </div>
+        {scoreStatus !== 'idle' && (
+          <div aria-live="polite" style={scoreMessageStyle}>
+            {scoreMessage}
+            {scoreStatus === 'login_required' && (
+              <>
+                {' '}
+                <Link to="/auth" style={{ color: 'inherit' }}>Log in</Link>
+              </>
+            )}
+          </div>
+        )}
         <div className="felix-screen-bezel">
           <canvas ref={canvasRef} tabIndex={0} width="800" height="600" className="game-canvas" aria-label={game?.title || 'Fix-It Felix'} />
         </div>
