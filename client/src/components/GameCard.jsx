@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 
 export default function GameCard({ game }) {
-  const destination = game.id === 'game1-felix' ? '/play/game1-felix' : `/games/${game.slug}`;
+  const destination = `/games/${game.slug}`;
 
   return (
     <Link to={destination} className="game-card-link" aria-label={`Play ${game.title}`}>

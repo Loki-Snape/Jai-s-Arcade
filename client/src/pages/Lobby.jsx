@@ -1,69 +1,123 @@
 import { useEffect, useRef, useState } from 'react';
 import Navbar from '../components/Navbar';
 import GameCard from '../components/GameCard';
-import axiosClient from '../api/axiosClient';
+import { games } from '../data/games';
 
 export default function Lobby() {
-  const [games, setGames] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [isMusicPlaying, setIsMusicPlaying] = useState(true);
-  const audioRef = useRef(new Audio('/assets/lobby/audio/lobby_bgm.wav'));
+  const [isMusicPlaying, setIsMusicPlaying] = useState(false);
+  const audioRef = useRef(null);
+  const userChoseOff = useRef(false);
+  const removeInteractionListeners = useRef(() => {});
 
   useEffect(() => {
+    const audio = new Audio('/assets/lobby/audio/lobby_bgm.wav');
+    audio.loop = true;
+    audioRef.current = audio;
     let active = true;
 
-    async function loadGames() {
+    const clearInteractionListeners = () => {
+      window.removeEventListener('pointerdown', handleInteraction);
+      window.removeEventListener('keydown', handleInteraction);
+      removeInteractionListeners.current = () => {};
+    };
+
+    const handlePause = () => {
+      if (active && audioRef.current === audio) {
+        setIsMusicPlaying(false);
+      }
+    };
+    audio.addEventListener('pause', handlePause);
+
+    const playAudio = (fromAutoplay = false) => {
       try {
-        setLoading(true);
-        setError('');
+        Promise.resolve(audio.play())
+          .then(() => {
+            if (active && audioRef.current === audio && !audio.paused) {
+              setIsMusicPlaying(true);
+            } else {
+              audio.pause();
+              audio.currentTime = 0;
+            }
+          })
+          .catch(() => {
+            if (active && audioRef.current === audio) {
+              setIsMusicPlaying(false);
+              if (fromAutoplay) {
+                window.addEventListener('pointerdown', handleInteraction);
+                window.addEventListener('keydown', handleInteraction);
+                removeInteractionListeners.current = clearInteractionListeners;
+              }
+            }
+          });
+      } catch {
+        setIsMusicPlaying(false);
+        if (fromAutoplay && active && audioRef.current === audio) {
+          window.addEventListener('pointerdown', handleInteraction);
+          window.addEventListener('keydown', handleInteraction);
+          removeInteractionListeners.current = clearInteractionListeners;
+        }
+      }
+    };
 
-        const response = await axiosClient.get('/api/games');
-        const nextGames = response.data.games || [];
-
-        if (active) {
-          setGames(nextGames);
-        }
-      } catch (fetchError) {
-        if (active) {
-          setError('Unable to load arcade roster.');
-          setGames([]);
-        }
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
+    function handleInteraction(event) {
+      if (event.target?.closest?.('.lobby-music-toggle')) {
+        return;
+      }
+      clearInteractionListeners();
+      if (!userChoseOff.current) {
+        playAudio();
       }
     }
 
-    loadGames();
+    playAudio(true);
 
     return () => {
       active = false;
+      clearInteractionListeners();
+      removeInteractionListeners.current();
+      audio.removeEventListener('pause', handlePause);
+      audio.pause();
+      audio.currentTime = 0;
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+      }
     };
   }, []);
 
-  useEffect(() => {
+  const handleMusicToggle = () => {
     const audio = audioRef.current;
-    audio.loop = true;
-
-    if (isMusicPlaying) { 
-      audio.play().catch(() => {}); 
-    } else { 
-      audio.pause(); 
+    if (!audio) {
+      return;
     }
 
-    return () => {
-      audio.pause(); 
-      audio.currentTime = 0;
-    };
-  }, [isMusicPlaying]);
+    removeInteractionListeners.current();
+    if (!audio.paused) {
+      userChoseOff.current = true;
+      audio.pause();
+      setIsMusicPlaying(false);
+      return;
+    }
 
-  // Ensure music completely stops when navigating away via GameCard
-  const handleGameSelect = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
+    userChoseOff.current = false;
+    try {
+      Promise.resolve(audio.play())
+        .then(() => {
+          if (audioRef.current === audio && !audio.paused) {
+            setIsMusicPlaying(true);
+          } else {
+            audio.pause();
+            audio.currentTime = 0;
+          }
+        })
+        .catch(() => {
+          if (audioRef.current === audio) {
+            setIsMusicPlaying(false);
+          }
+        });
+    } catch {
+      if (audioRef.current === audio) {
+        setIsMusicPlaying(false);
+      }
     }
   };
 
@@ -72,7 +126,7 @@ export default function Lobby() {
       <button
         type="button"
         className="lobby-music-toggle"
-        onClick={() => setIsMusicPlaying((current) => !current)}
+        onClick={handleMusicToggle}
         aria-pressed={isMusicPlaying}
         aria-label={isMusicPlaying ? 'Turn lobby music off' : 'Turn lobby music on'}
       >
@@ -85,9 +139,7 @@ export default function Lobby() {
         <h1 className="lobby-title">JAI&apos;S ARCADE</h1>
         <p className="lobby-subtitle">Twenty games. One neon cabinet wall.</p>
       </header>
-      {loading && <div className="status-pill lobby-status">Loading arcade roster...</div>}
-      {error && !loading && <div className="status-pill lobby-status lobby-status--error">{error}</div>}
-      <section className="game-grid" onClick={handleGameSelect}>
+      <section className="game-grid">
         {games.map((game) => (
           <GameCard key={game.id} game={game} />
         ))}
