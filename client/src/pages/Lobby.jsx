@@ -3,79 +3,117 @@ import Navbar from '../components/Navbar';
 import GameCard from '../components/GameCard';
 import { games } from '../data/games';
 
+const PREF_KEY = 'arcade_lobby_music';
+
 export default function Lobby() {
-  const [isMusicPlaying, setIsMusicPlaying] = useState(false);
+  const [musicState, setMusicState] = useState('waiting');
   const audioRef = useRef(null);
-  const userChoseOff = useRef(false);
-  const removeInteractionListeners = useRef(() => {});
+  const gestureListenersRef = useRef({ add: () => {}, remove: () => {} });
+  const playMusicRef = useRef(() => {});
 
   useEffect(() => {
     const audio = new Audio('/assets/lobby/audio/lobby_bgm.wav');
     audio.loop = true;
     audioRef.current = audio;
-    let active = true;
+    let cancelled = false;
+    let listenersAttached = false;
+    let playAttempt = 0;
 
-    const clearInteractionListeners = () => {
-      window.removeEventListener('pointerdown', handleInteraction);
-      window.removeEventListener('keydown', handleInteraction);
-      removeInteractionListeners.current = () => {};
-    };
-
-    const handlePause = () => {
-      if (active && audioRef.current === audio) {
-        setIsMusicPlaying(false);
+    const removeGestureListeners = () => {
+      if (!listenersAttached) {
+        return;
       }
+      for (const eventName of ['pointerdown', 'pointerup', 'click', 'keydown', 'touchend']) {
+        window.removeEventListener(eventName, handleGesture, true);
+      }
+      listenersAttached = false;
     };
-    audio.addEventListener('pause', handlePause);
 
-    const playAudio = (fromAutoplay = false) => {
+    const addGestureListeners = () => {
+      if (cancelled || listenersAttached) {
+        return;
+      }
+      for (const eventName of ['pointerdown', 'pointerup', 'click', 'keydown', 'touchend']) {
+        window.addEventListener(eventName, handleGesture, true);
+      }
+      listenersAttached = true;
+    };
+
+    const startPlayback = (savePreference = false) => {
+      const attempt = ++playAttempt;
       try {
         Promise.resolve(audio.play())
           .then(() => {
-            if (active && audioRef.current === audio && !audio.paused) {
-              setIsMusicPlaying(true);
-            } else {
+            if (cancelled) {
               audio.pause();
               audio.currentTime = 0;
+              return;
             }
+            if (attempt !== playAttempt) {
+              return;
+            }
+            if (audio.paused) {
+              setMusicState('waiting');
+              return;
+            }
+            setMusicState('on');
+            if (savePreference) {
+              try {
+                window.localStorage.setItem(PREF_KEY, 'on');
+              } catch {}
+            }
+            removeGestureListeners();
           })
           .catch(() => {
-            if (active && audioRef.current === audio) {
-              setIsMusicPlaying(false);
-              if (fromAutoplay) {
-                window.addEventListener('pointerdown', handleInteraction);
-                window.addEventListener('keydown', handleInteraction);
-                removeInteractionListeners.current = clearInteractionListeners;
-              }
+            if (!cancelled && attempt === playAttempt) {
+              setMusicState('waiting');
+              addGestureListeners();
             }
           });
       } catch {
-        setIsMusicPlaying(false);
-        if (fromAutoplay && active && audioRef.current === audio) {
-          window.addEventListener('pointerdown', handleInteraction);
-          window.addEventListener('keydown', handleInteraction);
-          removeInteractionListeners.current = clearInteractionListeners;
+        if (!cancelled && attempt === playAttempt) {
+          setMusicState('waiting');
+          addGestureListeners();
         }
       }
     };
 
-    function handleInteraction(event) {
+    function handleGesture(event) {
       if (event.target?.closest?.('.lobby-music-toggle')) {
         return;
       }
-      clearInteractionListeners();
-      if (!userChoseOff.current) {
-        playAudio();
+      if (
+        event.type === 'keydown' &&
+        ['Escape', 'Shift', 'Control', 'Alt', 'Meta'].includes(event.key)
+      ) {
+        return;
       }
+      startPlayback();
     }
 
-    playAudio(true);
+    gestureListenersRef.current = {
+      add: addGestureListeners,
+      remove: removeGestureListeners,
+    };
+    playMusicRef.current = (savePreference) => startPlayback(savePreference);
+
+    let savedPreference;
+    try {
+      savedPreference = window.localStorage.getItem(PREF_KEY);
+    } catch {}
+
+    if (savedPreference === 'off') {
+      setMusicState('off');
+    } else {
+      startPlayback();
+    }
 
     return () => {
-      active = false;
-      clearInteractionListeners();
-      removeInteractionListeners.current();
-      audio.removeEventListener('pause', handlePause);
+      cancelled = true;
+      playAttempt += 1;
+      removeGestureListeners();
+      gestureListenersRef.current = { add: () => {}, remove: () => {} };
+      playMusicRef.current = () => {};
       audio.pause();
       audio.currentTime = 0;
       if (audioRef.current === audio) {
@@ -90,36 +128,34 @@ export default function Lobby() {
       return;
     }
 
-    removeInteractionListeners.current();
-    if (!audio.paused) {
-      userChoseOff.current = true;
+    if (musicState === 'on') {
       audio.pause();
-      setIsMusicPlaying(false);
+      gestureListenersRef.current.remove();
+      setMusicState('off');
+      try {
+        window.localStorage.setItem(PREF_KEY, 'off');
+      } catch {}
       return;
     }
 
-    userChoseOff.current = false;
     try {
-      Promise.resolve(audio.play())
-        .then(() => {
-          if (audioRef.current === audio && !audio.paused) {
-            setIsMusicPlaying(true);
-          } else {
-            audio.pause();
-            audio.currentTime = 0;
-          }
-        })
-        .catch(() => {
-          if (audioRef.current === audio) {
-            setIsMusicPlaying(false);
-          }
-        });
-    } catch {
-      if (audioRef.current === audio) {
-        setIsMusicPlaying(false);
-      }
-    }
+      window.localStorage.setItem(PREF_KEY, 'on');
+    } catch {}
+    setMusicState('waiting');
+    playMusicRef.current(true);
+    gestureListenersRef.current.add();
   };
+
+  const musicLabel = {
+    on: '🎵 Music: ON',
+    off: '🔇 Music: OFF',
+    waiting: '🔇 Music: click anywhere to start',
+  }[musicState];
+  const musicAriaLabel = musicState === 'on'
+    ? 'Turn lobby music off'
+    : musicState === 'off'
+      ? 'Turn lobby music on'
+      : 'Click anywhere to start lobby music';
 
   return (
     <main className="lobby-page-shell">
@@ -127,10 +163,10 @@ export default function Lobby() {
         type="button"
         className="lobby-music-toggle"
         onClick={handleMusicToggle}
-        aria-pressed={isMusicPlaying}
-        aria-label={isMusicPlaying ? 'Turn lobby music off' : 'Turn lobby music on'}
+        aria-pressed={musicState === 'on'}
+        aria-label={musicAriaLabel}
       >
-        {isMusicPlaying ? '🎵 Music: ON' : '🔇 Music: OFF'}
+        {musicLabel}
       </button>
 
       <Navbar />
