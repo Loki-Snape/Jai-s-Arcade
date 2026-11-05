@@ -1,5 +1,5 @@
 import { findGame } from '../../data/games';
-import { playManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
+import { playManagedAudio, registerManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
 
 export const game = findGame('game2-sweeper');
 
@@ -14,9 +14,11 @@ const TILE_VALUES = {
 };
 
 const GAME_STATES = {
+  LOADING: 'LOADING',
   PLAYING: 'PLAYING',
   WIN: 'WIN',
-  GAME_OVER: 'GAME_OVER'
+  GAME_OVER: 'GAME_OVER',
+  ERROR: 'ERROR'
 };
 
 const ASSET_PATHS = {
@@ -37,22 +39,56 @@ function makeGrid(rows, cols, fillValue) {
   return Array.from({ length: rows }, () => Array.from({ length: cols }, () => fillValue));
 }
 
-function loadImageAsset(src) {
+function loadImageAsset(src, trackPendingLoad) {
   return new Promise((resolve, reject) => {
     const image = new Image();
-    image.onload = () => resolve(image);
+    let settled = false;
+    let unregister = () => {};
+    const cleanup = () => {
+      image.onload = null;
+      image.onerror = null;
+    };
+    const cancel = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      image.removeAttribute('src');
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
+    unregister = trackPendingLoad(cancel);
+
+    image.onload = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      resolve(image);
+    };
     image.onerror = () => {
-      console.error('Failed to load:', src);
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
       reject(new Error(`Failed to load image: ${src}`));
     };
     image.src = src;
   });
 }
 
-function loadAudioAsset(src) {
+function loadAudioAsset(src, trackPendingLoad, trackAudioAsset) {
   return new Promise((resolve, reject) => {
     const audio = new Audio();
+    trackAudioAsset(audio);
     audio.preload = 'auto';
+    let settled = false;
+    let unregister = () => {};
 
     const cleanup = () => {
       audio.removeEventListener('canplaythrough', onReady);
@@ -60,17 +96,44 @@ function loadAudioAsset(src) {
       audio.removeEventListener('error', onError);
     };
 
-    const onReady = () => {
+    const cancel = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       cleanup();
+      try {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      } catch (_error) {
+        // Ignore media shutdown errors while cancelling an asset request.
+      }
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
+
+    const onReady = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
       resolve(audio);
     };
 
     const onError = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       cleanup();
-      console.error('Failed to load:', src);
+      unregister();
       reject(new Error(`Failed to load audio: ${src}`));
     };
 
+    unregister = trackPendingLoad(cancel);
     audio.addEventListener('canplaythrough', onReady, { once: true });
     audio.addEventListener('loadeddata', onReady, { once: true });
     audio.addEventListener('error', onError, { once: true });
@@ -214,28 +277,36 @@ function drawTexture(context, texture, fallback, x, y, size) {
 
 function playAudio(audio) {
   if (!audio) {
-    return Promise.reject(new Error('No audio'));
+    return Promise.resolve();
   }
 
   try {
     audio.currentTime = 0;
-    const playResult = audio.play();
-    return playResult;
+    return Promise.resolve(audio.play()).catch(() => {});
   } catch (_error) {
-    return Promise.reject(_error);
+    return Promise.resolve();
   }
 }
 
-export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
-  const onStateUpdate = typeof maybeGameOrCallback === 'function'
-    ? maybeGameOrCallback
-    : typeof maybeOnStateUpdate === 'function'
-      ? maybeOnStateUpdate
-      : () => {};
+export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = () => {} } = {}) {
+  let disposed = false;
 
   const context = canvas.getContext('2d');
   if (!context) {
-    return () => {};
+    onStateUpdate({ score: 0, gameState: GAME_STATES.ERROR, error: 'Unable to initialize game canvas' });
+    return {
+      restart() {
+        if (disposed) {
+          return;
+        }
+      },
+      dispose() {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+      }
+    };
   }
 
   const player = { gridX: 1, gridY: 1 };
@@ -263,7 +334,7 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     entity: createFallbackTexture('E', '#ef4444')
   };
 
-  const overlayTexture = createFallbackTexture('', '#000000');
+  let overlayTexture = createFallbackTexture('', '#000000');
 
   let levelMatrix = buildLevelMatrix();
   let gameState = GAME_STATES.PLAYING;
@@ -272,6 +343,24 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   let gameOverMessage = '';
   let animationFrameId = 0;
   let entityTimerId = 0;
+  let startBgmOnGesture = null;
+  const pendingAssetLoads = new Set();
+  const audioAssets = new Set();
+  const managedAudioCleanups = new Set();
+
+  const trackPendingLoad = (cancel) => {
+    pendingAssetLoads.add(cancel);
+    return () => pendingAssetLoads.delete(cancel);
+  };
+
+  const cancelPendingAssetLoads = () => {
+    [...pendingAssetLoads].forEach((cancel) => cancel());
+  };
+
+  const playBgm = () => {
+    managedAudioCleanups.add(registerManagedAudio(audio.bgm));
+    return playManagedAudio(audio.bgm, { loop: true, volume: 0.45 });
+  };
 
   const tileSize = () => canvas.width / GRID_COLS;
 
@@ -280,6 +369,9 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   };
 
   const resizeCanvas = () => {
+    if (disposed) {
+      return;
+    }
     const ratio = window.devicePixelRatio || 1;
     const width = canvas.clientWidth || canvas.getBoundingClientRect().width || 800;
     canvas.width = Math.round(width * ratio);
@@ -336,7 +428,7 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   };
 
   const endGame = (nextState, sound) => {
-    if (gameState !== GAME_STATES.PLAYING) {
+    if (disposed || gameState !== GAME_STATES.PLAYING) {
       return;
     }
 
@@ -348,11 +440,12 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     window.clearInterval(entityTimerId);
     playAudio(sound);
     notifyState();
+    onGameOver(score);
     draw();
   };
 
   function moveEntity() {
-    if (!running || gameState !== GAME_STATES.PLAYING) {
+    if (disposed || !running || gameState !== GAME_STATES.PLAYING) {
       return;
     }
 
@@ -366,6 +459,9 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   }
 
   const startMotion = () => {
+    if (disposed) {
+      return;
+    }
     running = true;
     window.clearInterval(entityTimerId);
     entityTimerId = window.setInterval(moveEntity, ENTITY_MOVE_MS);
@@ -374,11 +470,17 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   };
 
   const restartGame = () => {
+    if (disposed) {
+      return;
+    }
     resetGame();
     startMotion();
   };
 
   const handleKeyDown = (event) => {
+    if (disposed) {
+      return;
+    }
     if (gameState === GAME_STATES.WIN || gameState === GAME_STATES.GAME_OVER) {
       if (event.key === 'Enter' || event.code === 'Enter') {
         restartGame();
@@ -420,6 +522,9 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   };
 
   const loop = () => {
+    if (disposed) {
+      return;
+    }
     if (gameState !== GAME_STATES.PLAYING) {
       draw();
       return;
@@ -436,15 +541,19 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
 
   const loadAllAssets = async () => {
     const [wall, floor, playerImage, node, entityImage, bgm, collect, caught] = await Promise.all([
-      loadImageAsset(ASSET_PATHS.wall),
-      loadImageAsset(ASSET_PATHS.floor),
-      loadImageAsset(ASSET_PATHS.player),
-      loadImageAsset(ASSET_PATHS.node),
-      loadImageAsset(ASSET_PATHS.entity),
-      loadAudioAsset(AUDIO_PATHS.bgm),
-      loadAudioAsset(AUDIO_PATHS.collect),
-      loadAudioAsset(AUDIO_PATHS.caught)
+      loadImageAsset(ASSET_PATHS.wall, trackPendingLoad),
+      loadImageAsset(ASSET_PATHS.floor, trackPendingLoad),
+      loadImageAsset(ASSET_PATHS.player, trackPendingLoad),
+      loadImageAsset(ASSET_PATHS.node, trackPendingLoad),
+      loadImageAsset(ASSET_PATHS.entity, trackPendingLoad),
+      loadAudioAsset(AUDIO_PATHS.bgm, trackPendingLoad, (asset) => audioAssets.add(asset)),
+      loadAudioAsset(AUDIO_PATHS.collect, trackPendingLoad, (asset) => audioAssets.add(asset)),
+      loadAudioAsset(AUDIO_PATHS.caught, trackPendingLoad, (asset) => audioAssets.add(asset))
     ]);
+
+    if (disposed) {
+      return;
+    }
 
     textures.wall = wall;
     textures.floor = floor;
@@ -457,47 +566,114 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   };
 
   const start = async () => {
+    onStateUpdate({ score: 0, gameState: GAME_STATES.LOADING });
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
-    window.addEventListener('keydown', handleKeyDown, true);
 
     try {
       stopAllManagedAudio();
       await loadAllAssets();
+      if (disposed) {
+        return;
+      }
+
+      window.addEventListener('keydown', handleKeyDown, true);
+
       if (audio.bgm) {
         try {
-          await playManagedAudio(audio.bgm, { loop: true, volume: 0.45 });
-        } catch (err) {
+          await playBgm();
+          if (disposed) {
+            return;
+          }
+        } catch (_error) {
+          if (disposed) {
+            return;
+          }
           console.warn('Autoplay blocked, waiting for user gesture to start BGM');
-          const startBgmOnGesture = () => {
-            playManagedAudio(audio.bgm, { loop: true, volume: 0.45 }).catch(() => {});
+          startBgmOnGesture = () => {
+            if (disposed) {
+              return;
+            }
             window.removeEventListener('pointerdown', startBgmOnGesture);
             window.removeEventListener('keydown', startBgmOnGesture);
+            startBgmOnGesture = null;
+            try {
+              playBgm().catch(() => {});
+            } catch (_playError) {
+              // Audio playback can be unavailable after a user gesture as well.
+            }
           };
           window.addEventListener('pointerdown', startBgmOnGesture, { once: true });
           window.addEventListener('keydown', startBgmOnGesture, { once: true });
         }
       }
+      if (disposed) {
+        return;
+      }
       notifyState();
       startMotion();
     } catch (error) {
-      console.error(error);
+      if (disposed) {
+        return;
+      }
+      cancelPendingAssetLoads();
+      console.error('Failed to load game assets');
+      onStateUpdate({ score: 0, gameState: GAME_STATES.ERROR, error: 'Failed to load game assets' });
     }
   };
 
   start();
 
-  return () => {
-    running = false;
-    window.cancelAnimationFrame(animationFrameId);
-    window.clearInterval(entityTimerId);
-    window.removeEventListener('resize', resizeCanvas);
-    window.removeEventListener('keydown', handleKeyDown, true);
-    stopAllManagedAudio();
-
-    if (audio.bgm) {
-      audio.bgm.pause();
-      audio.bgm.currentTime = 0;
+  return {
+    restart() {
+      if (disposed) {
+        return;
+      }
+      restartGame();
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      running = false;
+      window.cancelAnimationFrame(animationFrameId);
+      animationFrameId = 0;
+      window.clearInterval(entityTimerId);
+      entityTimerId = 0;
+      window.removeEventListener('resize', resizeCanvas);
+      window.removeEventListener('keydown', handleKeyDown, true);
+      if (startBgmOnGesture) {
+        window.removeEventListener('pointerdown', startBgmOnGesture);
+        window.removeEventListener('keydown', startBgmOnGesture);
+        startBgmOnGesture = null;
+      }
+      cancelPendingAssetLoads();
+      stopAllManagedAudio();
+      audioAssets.forEach((asset) => {
+        try {
+          asset.pause();
+          asset.currentTime = 0;
+          asset.removeAttribute('src');
+          asset.load();
+        } catch (_error) {
+          // Ignore media shutdown errors during disposal.
+        }
+      });
+      managedAudioCleanups.forEach((unregister) => unregister());
+      managedAudioCleanups.clear();
+      audioAssets.clear();
+      pendingAssetLoads.clear();
+      audio.bgm = null;
+      audio.collect = null;
+      audio.caught = null;
+      Object.keys(textures).forEach((key) => {
+        textures[key] = null;
+      });
+      Object.keys(fallbackTextures).forEach((key) => {
+        fallbackTextures[key] = null;
+      });
+      overlayTexture = null;
     }
   };
 }

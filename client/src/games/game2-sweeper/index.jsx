@@ -1,23 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { game, createEngine } from './engine';
+import { createEngine } from './engine';
+import { useGameEngine } from '../../hooks/useGameEngine';
 
 export default function Game() {
-  const canvasRef = useRef(null);
   const navigate = useNavigate();
-  const [score, setScore] = useState(0);
-
-  useEffect(() => {
-    if (!canvasRef.current) {
-      return undefined;
-    }
-
-    const cleanup = createEngine(canvasRef.current, game, ({ score: nextScore }) => {
-      setScore(nextScore);
-    });
-
-    return typeof cleanup === 'function' ? cleanup : undefined;
-  }, []);
+  const { canvasRef, status } = useGameEngine(createEngine);
 
   return (
     <main className="sweeper-cabinet-page">
@@ -27,7 +14,9 @@ export default function Game() {
 
       <section className="sweeper-cabinet-shell" aria-label="Spectral Sweeper arcade cabinet">
         <div className="sweeper-scoreboard">
-          SPECTRAL SWEEPER | SCORE: {score}
+          {status.gameState === 'ERROR'
+            ? `SPECTRAL SWEEPER | ${status.error}`
+            : `SPECTRAL SWEEPER | SCORE: ${status.score}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`}
         </div>
 
         <div className="sweeper-bezel">
