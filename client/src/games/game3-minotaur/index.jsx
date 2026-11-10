@@ -1,26 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { game, createEngine } from './engine';
+import { useGameEngine } from '../../hooks/useGameEngine';
 
 export default function Game() {
-  const canvasRef = useRef(null);
   const navigate = useNavigate();
-  const [status, setStatus] = useState({
-    score: 0,
-    gameState: 'PLAYING'
-  });
-
-  useEffect(() => {
-    if (!canvasRef.current) {
-      return undefined;
-    }
-
-    const cleanup = createEngine(canvasRef.current, game, (nextStatus) => {
-      setStatus(nextStatus);
-    });
-
-    return typeof cleanup === 'function' ? cleanup : undefined;
-  }, []);
+  const { canvasRef, status } = useGameEngine(createEngine);
 
   return (
     <main className="minotaur-cabinet-page">
@@ -30,7 +14,9 @@ export default function Game() {
 
       <section className="minotaur-cabinet-shell" aria-label={game?.title || 'Labyrinth of the Minotaur'}>
         <div className="minotaur-scoreboard" aria-live="polite">
-          MYTHIC THREAD LENGTH: {status.score}
+          {status.gameState === 'ERROR'
+            ? `MYTHIC THREAD LENGTH: ${status.error}`
+            : `MYTHIC THREAD LENGTH: ${status.score}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`}
         </div>
 
         <div className="minotaur-bezel">

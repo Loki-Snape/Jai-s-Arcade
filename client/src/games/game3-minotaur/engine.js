@@ -1,12 +1,7 @@
 import { findGame } from '../../data/games';
+import { playManagedAudio, registerManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
 
 export const game = findGame('game3-minotaur');
-
-const bgm = new Audio('/assets/game03_minotaur/audio/bgm_myth.wav');
-const pickupSfx = new Audio('/assets/game03_minotaur/audio/pickup.wav');
-const crashSfx = new Audio('/assets/game03_minotaur/audio/crash.wav');
-
-bgm.loop = true;
 
 const GRID_COLS = 20;
 const GRID_ROWS = 15;
@@ -19,9 +14,11 @@ const TILE_VALUES = {
 };
 
 const GAME_STATES = {
+  loading: 'LOADING',
   playing: 'PLAYING',
   win: 'WIN',
-  gameOver: 'GAME_OVER'
+  gameOver: 'GAME_OVER',
+  error: 'ERROR'
 };
 
 const ASSET_PATHS = {
@@ -32,19 +29,111 @@ const ASSET_PATHS = {
   artifact: '/assets/game03_minotaur/sprites/artifact.png'
 };
 
+const AUDIO_PATHS = {
+  bgm: '/assets/game03_minotaur/audio/bgm_myth.wav',
+  pickup: '/assets/game03_minotaur/audio/pickup.wav',
+  crash: '/assets/game03_minotaur/audio/crash.wav'
+};
+
 function makeGrid(rows, cols, fillValue) {
   return Array.from({ length: rows }, () => Array.from({ length: cols }, () => fillValue));
 }
 
-function loadImage(src) {
+function loadImage(src, trackPendingLoad) {
   return new Promise((resolve, reject) => {
     const image = new Image();
-    image.onload = () => resolve(image);
+    let settled = false;
+    let unregister = () => {};
+    const cleanup = () => {
+      image.onload = null;
+      image.onerror = null;
+    };
+    const cancel = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      image.removeAttribute('src');
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
+    unregister = trackPendingLoad(cancel);
+
+    image.onload = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      resolve(image);
+    };
     image.onerror = () => {
-      console.error('Failed to load:', src);
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
       reject(new Error(`Failed to load image: ${src}`));
     };
     image.src = src;
+  });
+}
+
+function loadAudioAsset(audio, src, trackPendingLoad) {
+  return new Promise((resolve, reject) => {
+    audio.preload = 'auto';
+    let settled = false;
+    let unregister = () => {};
+
+    const cleanup = () => {
+      audio.removeEventListener('canplaythrough', onReady);
+      audio.removeEventListener('loadeddata', onReady);
+      audio.removeEventListener('error', onError);
+    };
+    const cancel = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      try {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      } catch (_error) {
+        // Ignore media shutdown errors while cancelling an asset request.
+      }
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
+    const onReady = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      resolve(audio);
+    };
+    const onError = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      reject(new Error(`Failed to load audio: ${src}`));
+    };
+
+    unregister = trackPendingLoad(cancel);
+    audio.addEventListener('canplaythrough', onReady, { once: true });
+    audio.addEventListener('loadeddata', onReady, { once: true });
+    audio.addEventListener('error', onError, { once: true });
+    audio.src = src;
+    audio.load();
   });
 }
 
@@ -126,17 +215,36 @@ function drawTile(context, image, fallback, x, y, size) {
   context.drawImage(image || fallback, x, y, size, size);
 }
 
-export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
-  const onStateUpdate = typeof maybeGameOrCallback === 'function'
-    ? maybeGameOrCallback
-    : typeof maybeOnStateUpdate === 'function'
-      ? maybeOnStateUpdate
-      : () => {};
+export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = () => {} } = {}) {
+  let disposed = false;
 
   const context = canvas.getContext('2d');
   if (!context) {
-    return () => {};
+    onStateUpdate({ score: 0, gameState: GAME_STATES.error, error: 'Unable to initialize game canvas' });
+    return {
+      restart() {
+        if (disposed) {
+          return;
+        }
+      },
+      dispose() {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+      }
+    };
   }
+
+  const audio = {
+    bgm: new Audio(),
+    pickup: new Audio(),
+    crash: new Audio()
+  };
+  audio.bgm.loop = true;
+  Object.values(audio).forEach((sound) => {
+    sound.preload = 'auto';
+  });
 
   const textures = {
     floor: null,
@@ -163,6 +271,41 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   let gameState = GAME_STATES.playing;
   let timerId = 0;
   let running = false;
+  let keydownListenerAdded = false;
+  let audioLoadWarningLogged = false;
+  const pendingAssetLoads = new Set();
+  const audioAssets = new Set(Object.values(audio));
+  const managedAudioCleanups = new Set();
+
+  const trackPendingLoad = (cancel) => {
+    pendingAssetLoads.add(cancel);
+    return () => pendingAssetLoads.delete(cancel);
+  };
+
+  const cancelPendingAssetLoads = () => {
+    [...pendingAssetLoads].forEach((cancel) => cancel());
+  };
+
+  const playAudio = (sound, { loop = false, volume = 1 } = {}) => {
+    if (disposed || !sound) {
+      return Promise.resolve();
+    }
+
+    managedAudioCleanups.add(registerManagedAudio(sound));
+    try {
+      return playManagedAudio(sound, { loop, volume }).catch(() => {});
+    } catch (_error) {
+      return Promise.resolve();
+    }
+  };
+
+  const stopBgm = () => {
+    if (!audio.bgm) {
+      return;
+    }
+    audio.bgm.pause();
+    audio.bgm.currentTime = 0;
+  };
 
   const tileSize = canvas.width / GRID_COLS;
 
@@ -230,23 +373,31 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   };
 
   const scheduleNextFrame = () => {
+    if (disposed) {
+      return;
+    }
     window.clearTimeout(timerId);
     timerId = window.setTimeout(loop, FRAME_MS);
   };
 
   const endGame = (nextState) => {
-    if (gameState !== GAME_STATES.playing) {
+    if (disposed || gameState !== GAME_STATES.playing) {
       return;
     }
 
     gameState = nextState;
     running = false;
     window.clearTimeout(timerId);
+    stopBgm();
     emitStateUpdate();
     draw();
+    onGameOver(score);
   };
 
   function loop() {
+    if (disposed) {
+      return;
+    }
     if (!running || gameState !== GAME_STATES.playing) {
       return;
     }
@@ -259,16 +410,16 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     const newHead = { x: thread[0].x + dx, y: thread[0].y + dy };
 
     if (!isInsideGrid(newHead.x, newHead.y) || levelMatrix[newHead.y][newHead.x] === TILE_VALUES.wall) {
-      crashSfx.play();
-      bgm.pause();
+      playAudio(audio.crash);
+      stopBgm();
       endGame(GAME_STATES.gameOver);
       return;
     }
 
     const selfCollision = thread.some((segment) => segment.x === newHead.x && segment.y === newHead.y);
     if (selfCollision) {
-      crashSfx.play();
-      bgm.pause();
+      playAudio(audio.crash);
+      stopBgm();
       endGame(GAME_STATES.gameOver);
       return;
     }
@@ -278,8 +429,7 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     thread.unshift(newHead);
 
     if (collectedArtifact) {
-      pickupSfx.currentTime = 0;
-      pickupSfx.play();
+      playAudio(audio.pickup);
       score += 1;
       artifact = pickRandomArtifact(levelMatrix, thread);
       if (!artifact) {
@@ -301,6 +451,9 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   }
 
   function restartGame() {
+    if (disposed) {
+      return;
+    }
     resetGame();
     running = true;
     draw();
@@ -308,6 +461,9 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   }
 
   function handleKeyDown(event) {
+    if (disposed) {
+      return;
+    }
     if (gameState === GAME_STATES.win || gameState === GAME_STATES.gameOver) {
       if (event.key === 'Enter' || event.code === 'Enter') {
         restartGame();
@@ -336,49 +492,133 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     dx = nextDirection.dx;
     dy = nextDirection.dy;
 
-    if (wasIdle && bgm.paused) {
-      bgm.currentTime = 0;
-      bgm.play().catch(() => {});
+    if (wasIdle && audio.bgm?.paused) {
+      playAudio(audio.bgm, { loop: true });
     }
     event.preventDefault();
   }
 
+  const loadOptionalAudio = async (sound, src) => {
+    try {
+      const loadedSound = await loadAudioAsset(sound, src, trackPendingLoad);
+      if (disposed) {
+        return null;
+      }
+      return loadedSound;
+    } catch (error) {
+      if (disposed || error.message === 'Asset loading cancelled') {
+        return null;
+      }
+      if (!audioLoadWarningLogged) {
+        audioLoadWarningLogged = true;
+        console.warn('Failed to load game audio');
+      }
+      return null;
+    }
+  };
+
   const loadAssets = async () => {
-    const [floor, wall, head, body, artifactImage] = await Promise.all([
-      loadImage(ASSET_PATHS.floor),
-      loadImage(ASSET_PATHS.wall),
-      loadImage(ASSET_PATHS.head),
-      loadImage(ASSET_PATHS.body),
-      loadImage(ASSET_PATHS.artifact)
+    const [floor, wall, head, body, artifactImage, bgm, pickup, crash] = await Promise.all([
+      loadImage(ASSET_PATHS.floor, trackPendingLoad),
+      loadImage(ASSET_PATHS.wall, trackPendingLoad),
+      loadImage(ASSET_PATHS.head, trackPendingLoad),
+      loadImage(ASSET_PATHS.body, trackPendingLoad),
+      loadImage(ASSET_PATHS.artifact, trackPendingLoad),
+      loadOptionalAudio(audio.bgm, AUDIO_PATHS.bgm),
+      loadOptionalAudio(audio.pickup, AUDIO_PATHS.pickup),
+      loadOptionalAudio(audio.crash, AUDIO_PATHS.crash)
     ]);
+
+    if (disposed) {
+      return;
+    }
 
     textures.floor = floor;
     textures.wall = wall;
     textures.head = head;
     textures.body = body;
     textures.artifact = artifactImage;
+    audio.bgm = bgm;
+    audio.pickup = pickup;
+    audio.crash = crash;
   };
 
   const start = async () => {
+    onStateUpdate({ score: 0, gameState: GAME_STATES.loading });
     window.clearTimeout(timerId);
-    window.addEventListener('keydown', handleKeyDown, true);
 
     try {
       await loadAssets();
+      if (disposed) {
+        return;
+      }
+
+      window.addEventListener('keydown', handleKeyDown, true);
+      keydownListenerAdded = true;
       running = true;
       emitStateUpdate();
       draw();
       scheduleNextFrame();
-    } catch (error) {
-      console.error('Failed to initialize Minotaur engine:', error);
+    } catch (_error) {
+      if (disposed) {
+        return;
+      }
+      cancelPendingAssetLoads();
+      console.error('Failed to load game assets');
+      onStateUpdate({
+        score: 0,
+        gameState: GAME_STATES.error,
+        error: 'Failed to load game assets'
+      });
     }
   };
 
   start();
 
-  return () => {
-    running = false;
-    window.clearTimeout(timerId);
-    window.removeEventListener('keydown', handleKeyDown, true);
+  return {
+    restart() {
+      if (disposed) {
+        return;
+      }
+      restartGame();
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      running = false;
+      window.clearTimeout(timerId);
+      timerId = 0;
+      if (keydownListenerAdded) {
+        window.removeEventListener('keydown', handleKeyDown, true);
+        keydownListenerAdded = false;
+      }
+      cancelPendingAssetLoads();
+      stopAllManagedAudio();
+      audioAssets.forEach((sound) => {
+        try {
+          sound.pause();
+          sound.currentTime = 0;
+          sound.removeAttribute('src');
+          sound.load();
+        } catch (_error) {
+          // Ignore media shutdown errors during disposal.
+        }
+      });
+      managedAudioCleanups.forEach((unregister) => unregister());
+      managedAudioCleanups.clear();
+      audioAssets.clear();
+      pendingAssetLoads.clear();
+      Object.keys(textures).forEach((key) => {
+        textures[key] = null;
+      });
+      Object.keys(fallbackTextures).forEach((key) => {
+        fallbackTextures[key] = null;
+      });
+      audio.bgm = null;
+      audio.pickup = null;
+      audio.crash = null;
+    }
   };
 }
