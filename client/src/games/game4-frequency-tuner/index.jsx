@@ -1,46 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { game, createEngine } from './engine';
-
-const INITIAL_STATUS = {
-  score: 0,
-  lives: 3,
-  gameState: 'PLAYING'
-};
+import { useGameEngine } from '../../hooks/useGameEngine';
 
 export default function Game() {
-  const canvasRef = useRef(null);
   const navigate = useNavigate();
-  const [status, setStatus] = useState(INITIAL_STATUS);
-  const [restartKey, setRestartKey] = useState(0);
-
-  useEffect(() => {
-    if (!canvasRef.current) {
-      return undefined;
-    }
-
-    const cleanup = createEngine(canvasRef.current, game, (nextStatus) => {
-      setStatus(nextStatus);
-    });
-
-    return typeof cleanup === 'function' ? cleanup : undefined;
-  }, [restartKey, status.gameState]);
-
-  // Play ghost message on WIN state
-  useEffect(() => {
-    if (status.gameState === 'WIN') {
-      const winAudio = new Audio('/assets/game04_tuner/audio/ghost_message.mp3');
-      winAudio.volume = 1.0; // Forces 100% volume
-      winAudio.play().catch(e => console.error("Audio block:", e));
-    }
-  }, [status.gameState]);
-
-  const handleRestart = () => {
-    setStatus(INITIAL_STATUS);
-    setRestartKey((current) => current + 1);
-  };
-
-  const isPlaying = status.gameState === 'PLAYING';
+  const { canvasRef, status, restart } = useGameEngine(createEngine);
   const isGameOver = status.gameState === 'GAME_OVER';
   const isWin = status.gameState === 'WIN';
 
@@ -55,6 +19,13 @@ export default function Game() {
       'radial-gradient(circle at top, rgba(255, 255, 255, 0.08), transparent 38%), linear-gradient(180deg, #020205 0%, #08090d 45%, #0d0b10 100%)',
     boxShadow: 'inset 0 0 0 1px rgba(255, 255, 255, 0.04), 0 0 36px rgba(0, 0, 0, 0.7)',
     color: '#e2e8f0'
+  };
+
+  const endScreenOverlayStyle = {
+    ...endScreenStyle,
+    position: 'absolute',
+    inset: 0,
+    background: 'rgba(2, 2, 5, 0.72)'
   };
 
   const endPanelStyle = {
@@ -87,7 +58,10 @@ export default function Game() {
         <div>
           <p className="eyebrow">Now playing</p>
           <h1>{game?.title || 'Frequency Tuner'}</h1>
-          <p>SCORE: {status.score} | LIVES: {status.lives} | STATE: {status.gameState}</p>
+          <p>
+            SCORE: {status.score} | LIVES: {status.lives ?? 3} |{' '}
+            {status.gameState === 'ERROR' ? status.error : `STATE: ${status.gameState}`}
+          </p>
         </div>
         <button type="button" className="ghost-button" onClick={() => navigate('/')}>
           Back to lobby
@@ -95,20 +69,17 @@ export default function Game() {
       </header>
 
       <section className="game-layout">
-        {isPlaying ? (
-          <div className="canvas-card" key={restartKey}>
-            <canvas
-              id="gameCanvas"
-              ref={canvasRef}
-              width="800"
-              height="600"
-              className="game-canvas"
-              aria-label={game?.title || 'Frequency Tuner'}
-            />
-          </div>
-        ) : (
-          <div className="canvas-card" key={restartKey}>
-            <div style={endScreenStyle}>
+        <div className="canvas-card" style={{ position: 'relative' }}>
+          <canvas
+            id="gameCanvas"
+            ref={canvasRef}
+            width="800"
+            height="600"
+            className="game-canvas"
+            aria-label={game?.title || 'Frequency Tuner'}
+          />
+          {(isGameOver || isWin) && (
+            <div style={endScreenOverlayStyle}>
               <div style={endPanelStyle}>
                 {isGameOver ? (
                   <h2 style={{ margin: 0, color: '#ff4d4d', fontFamily: 'Press Start 2P, monospace', fontSize: 'clamp(1.8rem, 4vw, 3rem)', letterSpacing: '0.12em', textShadow: '0 0 14px rgba(255, 61, 61, 0.8), 0 0 32px rgba(255, 61, 61, 0.35)' }}>
@@ -124,13 +95,13 @@ export default function Game() {
                   FINAL SCORE: {status.score}
                 </p>
 
-                <button type="button" style={restartButtonStyle} onClick={handleRestart}>
+                <button type="button" style={restartButtonStyle} onClick={restart}>
                   RESTART
                 </button>
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </section>
     </main>
   );
