@@ -1,12 +1,14 @@
-import { useNavigate } from 'react-router-dom';
-import { game, createEngine } from './engine';
+import { createEngine } from './engine';
 import { useGameEngine } from '../../hooks/useGameEngine';
+import ArcadeCabinet from '../../components/ArcadeCabinet';
 
 export default function Game() {
-  const navigate = useNavigate();
   const { canvasRef, status, restart } = useGameEngine(createEngine);
   const isGameOver = status.gameState === 'GAME_OVER';
   const isWin = status.gameState === 'WIN';
+  const scoreboard = status.gameState === 'ERROR'
+    ? `FREQUENCY TUNER | ${status.error}`
+    : `FREQUENCY TUNER | SCORE: ${status.score} | LIVES: ${status.lives ?? 3}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
 
   const endScreenStyle = {
     minHeight: '100%',
@@ -23,8 +25,6 @@ export default function Game() {
 
   const endScreenOverlayStyle = {
     ...endScreenStyle,
-    position: 'absolute',
-    inset: 0,
     background: 'rgba(2, 2, 5, 0.72)'
   };
 
@@ -52,57 +52,38 @@ export default function Game() {
     textTransform: 'uppercase'
   };
 
-  return (
-    <main className="page-shell game-shell">
-      <header className="hero-banner compact">
-        <div>
-          <p className="eyebrow">Now playing</p>
-          <h1>{game?.title || 'Frequency Tuner'}</h1>
-          <p>
-            SCORE: {status.score} | LIVES: {status.lives ?? 3} |{' '}
-            {status.gameState === 'ERROR' ? status.error : `STATE: ${status.gameState}`}
-          </p>
-        </div>
-        <button type="button" className="ghost-button" onClick={() => navigate('/')}>
-          Back to lobby
+  const overlay = (isGameOver || isWin) ? (
+    <div style={endScreenOverlayStyle}>
+      <div style={endPanelStyle}>
+        {isGameOver ? (
+          <h2 style={{ margin: 0, color: '#ff4d4d', fontFamily: 'Press Start 2P, monospace', fontSize: 'clamp(1.8rem, 4vw, 3rem)', letterSpacing: '0.12em', textShadow: '0 0 14px rgba(255, 61, 61, 0.8), 0 0 32px rgba(255, 61, 61, 0.35)' }}>
+            SIGNAL LOST
+          </h2>
+        ) : (
+          <h2 style={{ margin: 0, color: '#7CFF7A', fontFamily: 'Press Start 2P, monospace', fontSize: 'clamp(1.6rem, 3.6vw, 2.9rem)', letterSpacing: '0.12em', textShadow: '0 0 14px rgba(124, 255, 122, 0.8), 0 0 32px rgba(124, 255, 122, 0.35)' }}>
+            MESSAGE DECODED
+          </h2>
+        )}
+
+        <p style={{ margin: 0, color: '#cbd5e1', fontFamily: 'Inter, system-ui, sans-serif', fontSize: '1rem', letterSpacing: '0.08em' }}>
+          FINAL SCORE: {status.score}
+        </p>
+
+        <button type="button" style={restartButtonStyle} onClick={restart}>
+          RESTART
         </button>
-      </header>
+      </div>
+    </div>
+  ) : null;
 
-      <section className="game-layout">
-        <div className="canvas-card" style={{ position: 'relative' }}>
-          <canvas
-            id="gameCanvas"
-            ref={canvasRef}
-            width="800"
-            height="600"
-            className="game-canvas"
-            aria-label={game?.title || 'Frequency Tuner'}
-          />
-          {(isGameOver || isWin) && (
-            <div style={endScreenOverlayStyle}>
-              <div style={endPanelStyle}>
-                {isGameOver ? (
-                  <h2 style={{ margin: 0, color: '#ff4d4d', fontFamily: 'Press Start 2P, monospace', fontSize: 'clamp(1.8rem, 4vw, 3rem)', letterSpacing: '0.12em', textShadow: '0 0 14px rgba(255, 61, 61, 0.8), 0 0 32px rgba(255, 61, 61, 0.35)' }}>
-                    SIGNAL LOST
-                  </h2>
-                ) : (
-                  <h2 style={{ margin: 0, color: '#7CFF7A', fontFamily: 'Press Start 2P, monospace', fontSize: 'clamp(1.6rem, 3.6vw, 2.9rem)', letterSpacing: '0.12em', textShadow: '0 0 14px rgba(124, 255, 122, 0.8), 0 0 32px rgba(124, 255, 122, 0.35)' }}>
-                    MESSAGE DECODED
-                  </h2>
-                )}
-
-                <p style={{ margin: 0, color: '#cbd5e1', fontFamily: 'Inter, system-ui, sans-serif', fontSize: '1rem', letterSpacing: '0.08em' }}>
-                  FINAL SCORE: {status.score}
-                </p>
-
-                <button type="button" style={restartButtonStyle} onClick={restart}>
-                  RESTART
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
-    </main>
+  return (
+    <ArcadeCabinet
+      theme="purple"
+      title="Frequency Tuner"
+      scoreboard={scoreboard}
+      canvasRef={canvasRef}
+      canvasProps={{ id: 'gameCanvas' }}
+      overlay={overlay}
+    />
   );
 }
