@@ -35,8 +35,12 @@ export default function ArcadeCabinet({
         >
           Return to Arcade
         </button>
-        <div className="ac-scoreboard" aria-live="polite">{scoreboard}</div>
-        <div className="ac-topbar-spacer" aria-hidden="true" />
+        <div className="ac-scoreboard" aria-live="polite">
+          <span className="ac-scoreboard-text">{scoreboard}</span>
+        </div>
+        <span className="ac-back ac-back--ghost" aria-hidden="true">
+          Return to Arcade
+        </span>
       </header>
       <div className="ac-viewport">
         <section className="ac-shell" aria-label={title}>

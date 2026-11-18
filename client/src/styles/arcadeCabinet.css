@@ -8,7 +8,14 @@ html.ac-lock body {
 .ac-page {
   --ac-bezel-border: clamp(6px, 1.4vmin, 16px);
   --ac-bezel-pad: clamp(5px, 1.1vmin, 20px);
+  --ac-vh: 100vh;
+  --ac-pad-x: clamp(10px, 1.5vw, 24px);
+  --ac-pad-y: clamp(8px, 1.5vh, 16px);
+  --ac-gap: clamp(6px, 1.2vh, 14px);
+  --ac-top-h: clamp(34px, 6vh, 50px);
   --ac-frame: calc(2 * (var(--ac-bezel-border) + var(--ac-bezel-pad)));
+  --ac-avail-w: calc(100vw - 2 * var(--ac-pad-x));
+  --ac-avail-h: calc(var(--ac-vh) - 2 * var(--ac-pad-y) - var(--ac-top-h) - var(--ac-gap));
   --ac-accent: #67f6ff;
   --ac-glow: rgba(34, 211, 238, 0.42);
   --ac-glow-2: rgba(168, 85, 247, 0.2);
@@ -30,16 +37,21 @@ html.ac-lock body {
     radial-gradient(circle at bottom, rgba(251, 113, 133, 0.18), transparent 30%),
     linear-gradient(180deg, #040816 0%, #090f1f 52%, #03050d 100%);
   width: 100%;
-  height: 100vh;
-  height: 100dvh;
+  height: var(--ac-vh);
   box-sizing: border-box;
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: clamp(6px, 1.2vh, 14px);
-  padding: clamp(8px, 1.5vh, 16px) clamp(10px, 1.5vw, 24px);
+  gap: var(--ac-gap);
+  padding: var(--ac-pad-y) var(--ac-pad-x);
   overflow: hidden;
   background: var(--ac-page-bg);
+}
+
+@supports (height: 100dvh) {
+  .ac-page {
+    --ac-vh: 100dvh;
+  }
 }
 
 .ac-page[data-theme='green'] {
@@ -177,16 +189,19 @@ html.ac-lock body {
 }
 
 .ac-topbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  flex: none;
+  height: var(--ac-top-h);
+  display: flex;
   align-items: center;
   gap: 12px;
-  width: 100%;
-  flex: 0 0 auto;
+  min-width: 0;
 }
 
 .ac-back {
-  justify-self: start;
+  flex: none;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
   padding: 12px 18px;
   border: 1px solid var(--ac-accent);
   border-radius: 999px;
@@ -218,20 +233,22 @@ html.ac-lock body {
   transform: translateY(0) scale(0.98);
 }
 
-.ac-topbar-spacer {
-  min-width: 0;
+.ac-back--ghost {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .ac-scoreboard {
-  width: min(900px, calc(100% - 220px));
-  max-width: min(900px, 100%);
+  flex: 1 1 0;
   min-width: 0;
-  height: auto;
-  min-height: 0;
+  max-width: 900px;
+  margin-inline: auto;
+  height: 100%;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 8px 18px;
+  padding: 0 clamp(8px, 1.2vw, 18px);
   border: 6px solid var(--ac-board-border);
   border-radius: 18px 18px 12px 12px;
   background: var(--ac-board-bg);
@@ -241,23 +258,29 @@ html.ac-lock body {
   line-height: 1.4;
   letter-spacing: 0.14em;
   text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   box-shadow:
     0 0 0 2px var(--ac-score-inset) inset,
     0 0 24px var(--ac-glow),
     0 0 var(--ac-score-glow-size-2) var(--ac-glow-2);
 }
 
+.ac-scoreboard-text {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
 .ac-viewport {
   flex: 1 1 0;
   min-height: 0;
   min-width: 0;
-  width: 100%;
-  container-type: size;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .ac-shell {
@@ -270,7 +293,7 @@ html.ac-lock body {
 
 .ac-bezel {
   box-sizing: content-box;
-  width: fit-content;
+  flex: none;
   padding: var(--ac-bezel-pad);
   border: var(--ac-bezel-border) solid var(--ac-bezel-edge);
   border-radius: clamp(14px, 3vmin, 36px);
@@ -285,6 +308,10 @@ html.ac-lock body {
 .ac-stage {
   position: relative;
   aspect-ratio: 4 / 3;
+  width: min(
+    calc(var(--ac-avail-w) - var(--ac-frame)),
+    calc((var(--ac-avail-h) - var(--ac-frame)) * 4 / 3)
+  );
 }
 
 .ac-canvas {
@@ -306,39 +333,17 @@ html.ac-lock body {
   background: rgba(2, 4, 10, 0.72);
 }
 
-@supports not (width: 1cqw) {
-  .ac-stage {
-    width: min(calc(100vw - 48px - var(--ac-frame)), calc((100vh - 120px - var(--ac-frame)) * 4 / 3));
-  }
-}
-
-@supports (width: 1cqw) {
-  .ac-stage {
-    width: min(calc(100cqw - var(--ac-frame)), calc((100cqh - var(--ac-frame)) * 4 / 3));
-  }
-}
-
 @media (max-width: 700px) {
-  .ac-page {
-    padding-inline: clamp(6px, 1.5vw, 12px);
-  }
-
-  .ac-topbar {
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 8px;
-  }
-
-  .ac-topbar-spacer {
+  .ac-back--ghost {
     display: none;
   }
 
   .ac-back {
     padding: 8px 10px;
+    font-size: 0.45rem;
   }
 
   .ac-scoreboard {
-    width: 100%;
-    max-width: 100%;
-    padding: 8px 10px;
+    padding-inline: 8px;
   }
 }
