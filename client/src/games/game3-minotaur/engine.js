@@ -493,7 +493,10 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     dy = nextDirection.dy;
 
     if (wasIdle && audio.bgm?.paused) {
-      playAudio(audio.bgm, { loop: true });
+      managedAudioCleanups.add(registerManagedAudio(audio.bgm));
+      playManagedAudio(audio.bgm, { loop: true }).catch((error) => {
+        console.warn('[minotaur] bgm play failed:', error && error.name);
+      });
     }
     event.preventDefault();
   }
