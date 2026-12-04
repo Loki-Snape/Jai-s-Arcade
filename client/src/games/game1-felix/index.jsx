@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { game, startFelixGame } from './engine.js';
+import { game, createEngine } from './engine.js';
 import { useScoreSubmit } from '../../hooks/useScoreSubmit.js';
 import ArcadeCabinet from '../../components/ArcadeCabinet';
+import { useGameEngine } from '../../hooks/useGameEngine';
 
 const GAME_ID = game.id;
 
@@ -18,56 +19,22 @@ function getModeDisplay(currentMode) {
 }
 
 export default function Game() {
-  const canvasRef = useRef(null);
-  const [status, setStatus] = useState({
-    score: 0,
-    lives: 3,
-    currentMode: 'MENU',
-    opponentTickCount: 0
-  });
   const {
     status: scoreStatus,
     message: scoreMessage,
     submitScore,
     reset
   } = useScoreSubmit(GAME_ID);
+  const { canvasRef, status, restart } = useGameEngine(createEngine, { onGameOver: submitScore });
 
   useEffect(() => {
-    if (['MENU', 'FELIX_MODE', 'RALPH_MODE'].includes(status.currentMode)) {
+    if (['MENU', 'FELIX_MODE', 'RALPH_MODE'].includes(status.currentMode ?? 'MENU')) {
       reset();
     }
   }, [status.currentMode, reset]);
 
   useEffect(() => {
-    if (!canvasRef.current) {
-      return undefined;
-    }
-
-    canvasRef.current.focus();
-
-    let active = true;
-
-    const cleanup = startFelixGame(
-      canvasRef.current,
-      (finalScore) => {
-        if (!active) {
-          return;
-        }
-        submitScore(finalScore);
-      },
-      (nextStatus) => {
-        if (active) {
-          setStatus(nextStatus);
-        }
-      }
-    );
-
-    return () => {
-      active = false;
-      if (typeof cleanup === 'function') {
-        cleanup();
-      }
-    };
+    canvasRef.current?.focus();
   }, []);
 
   const scoreMessageStyle = {
@@ -90,7 +57,9 @@ export default function Game() {
         ? '#fbbf24'
         : '#fb7185'
   };
-  const scoreboardText = `${getModeDisplay(status.currentMode)} | SCORE: ${status.score} | LIVES: ${status.lives} | TICK: ${status.opponentTickCount}`;
+  const scoreboardText = status.gameState === 'ERROR'
+    ? `FIX-IT FELIX | ${status.error}`
+    : `${getModeDisplay(status.currentMode ?? 'MENU')} | SCORE: ${status.score} | LIVES: ${status.lives ?? 3} | TICK: ${status.opponentTickCount ?? 0}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
 
   return (
     <ArcadeCabinet
