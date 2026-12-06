@@ -12,7 +12,6 @@ function getModeDisplay(currentMode) {
     MENU: 'Insert Coin (Select Mode)',
     FELIX_MODE: 'Mode: Fix-it',
     RALPH_MODE: 'Mode: Wreck-it',
-    WIN: 'Mode: Fix-it',
     GAME_OVER: 'Mode: Fix-it'
   };
   return modeMap[currentMode] || currentMode;
@@ -57,9 +56,12 @@ export default function Game() {
         ? '#fbbf24'
         : '#fb7185'
   };
+  const secondsLeft = status.secondsLeft ?? 120;
+  const minutesText = Math.floor(secondsLeft / 60);
+  const secondsText = String(secondsLeft % 60).padStart(2, '0');
   const scoreboardText = status.gameState === 'ERROR'
     ? `FIX-IT FELIX | ${status.error}`
-    : `${getModeDisplay(status.currentMode ?? 'MENU')} | SCORE: ${status.score} | LIVES: ${status.lives ?? 3} | TICK: ${status.opponentTickCount ?? 0}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
+    : `${getModeDisplay(status.currentMode ?? 'MENU')} | LEVEL ${status.level ?? 1} | SCORE: ${status.score} | TIME ${minutesText}:${secondsText}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
 
   return (
     <ArcadeCabinet

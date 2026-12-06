@@ -1,5 +1,13 @@
 import { findGame } from '../../data/games';
 import { playManagedAudio, registerManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
+import {
+  applyPenalty,
+  getOpponentIntervalMs,
+  isLevelComplete,
+  nextLevelTimeMs,
+  opponentStep,
+  START_TIME_MS
+} from './rules.js';
 
 export const game = findGame('game1-felix');
 
@@ -14,9 +22,7 @@ const FELIX_DRAW_WIDTH = 56;
 const FELIX_DRAW_HEIGHT = 56;
 const RALPH_DRAW_WIDTH = 104;
 const RALPH_DRAW_HEIGHT = 92;
-const PLAYER_LIVES = 3;
-const MATCH_DURATION_MS = 120000;
-const OPPONENT_ACTION_MS = 5000;
+const LEVEL_BANNER_DURATION_MS = 1500;
 
 const WINDOW_STATES = {
   fixed: 0,
@@ -29,8 +35,7 @@ const GAME_STATES = {
   MENU: 'MENU',
   FELIX_MODE: 'FELIX_MODE',
   RALPH_MODE: 'RALPH_MODE',
-  GAME_OVER: 'GAME_OVER',
-  WIN: 'WIN'
+  GAME_OVER: 'GAME_OVER'
 };
 
 const ASSET_PATHS = {
@@ -166,59 +171,6 @@ function createWindowGrid(initialState = WINDOW_STATES.broken) {
   );
 }
 
-function pickRandomCell(windows) {
-  const rowIndex = Math.floor(Math.random() * GRID_ROWS);
-  const columnIndex = Math.floor(Math.random() * GRID_COLS);
-  return windows[rowIndex][columnIndex];
-}
-
-function forceOpponentWindow(windows, nextState) {
-  const cell = pickRandomCell(windows);
-  if (cell) {
-    cell.state = nextState;
-  }
-}
-
-function seedOpponentWindow(windows, targetState) {
-  if (findRandomWindowByState(windows, targetState)) {
-    return;
-  }
-
-  const cell = pickRandomCell(windows);
-  if (cell) {
-    cell.state = targetState;
-  }
-}
-
-function countWindowsByState(windows, targetState) {
-  let total = 0;
-  windows.forEach((row) => {
-    row.forEach((cell) => {
-      if (cell.state === targetState) {
-        total += 1;
-      }
-    });
-  });
-  return total;
-}
-
-function findRandomWindowByState(windows, targetState) {
-  const matches = [];
-  windows.forEach((row, rowIndex) => {
-    row.forEach((cell, columnIndex) => {
-      if (cell.state === targetState) {
-        matches.push({ rowIndex, columnIndex });
-      }
-    });
-  });
-
-  if (matches.length === 0) {
-    return null;
-  }
-
-  return matches[Math.floor(Math.random() * matches.length)];
-}
-
 function gridLayout(canvas) {
   const gridLeft = Math.round(canvas.width * 0.085);
   const gridTop = Math.round(canvas.height * 0.31);
@@ -290,9 +242,9 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
   if (!ctx) {
     onStateUpdate({
       score: 0,
-      lives: PLAYER_LIVES,
+      level: 1,
+      secondsLeft: Math.ceil(START_TIME_MS / 1000),
       currentMode: GAME_STATES.MENU,
-      opponentTickCount: 0,
       gameState: GAME_STATES.ERROR,
       error: 'Unable to initialize game canvas'
     });
@@ -378,7 +330,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
   const state = {
     gameState: GAME_STATES.MENU,
     score: 0,
-    lives: PLAYER_LIVES,
+    level: 1,
+    timeLeftMs: START_TIME_MS,
     windows: createWindowGrid(),
     playerGridX: 4,
     playerGridY: 3,
@@ -387,11 +340,12 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     running: false,
     rafId: 0,
     lastTimestamp: 0,
-    winOwner: null,
-    modeStartedAt: 0,
-    opponentIntervalId: 0,
-    opponentTickCount: 0
+    opponentTimerMs: 0,
+    levelBannerRemainingMs: 0,
+    opponentTickCount: 0,
+    gameOverNotified: false
   };
+  let lastEmittedState = null;
 
   const getPublicGameState = () => {
     if (loadState === GAME_STATES.LOADING || loadState === GAME_STATES.ERROR) {
@@ -410,14 +364,26 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     if (disposed) {
       return;
     }
-    onStateUpdate({
+    const nextState = {
       score: state.score,
-      lives: state.lives,
+      level: state.level,
+      secondsLeft: Math.ceil(state.timeLeftMs / 1000),
       currentMode: state.gameState,
-      opponentTickCount: state.opponentTickCount,
       gameState: getPublicGameState()
-    });
+    };
+    if (lastEmittedState && Object.keys(nextState).every((key) => lastEmittedState[key] === nextState[key])) {
+      return;
+    }
+    lastEmittedState = nextState;
+    onStateUpdate(nextState);
   }
+
+  const getGoalState = () => (
+    state.gameState === GAME_STATES.FELIX_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken
+  );
+  const getOpenState = () => (
+    getGoalState() === WINDOW_STATES.fixed ? WINDOW_STATES.broken : WINDOW_STATES.fixed
+  );
 
   function resetModeState(nextState) {
     if (disposed) {
@@ -425,45 +391,19 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     }
     state.gameState = nextState;
     state.score = 0;
-    state.lives = PLAYER_LIVES;
-    state.windows = createWindowGrid(nextState === GAME_STATES.RALPH_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken);
-    seedOpponentWindow(
-      state.windows,
-      nextState === GAME_STATES.FELIX_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken
-    );
+    state.level = 1;
+    state.timeLeftMs = START_TIME_MS;
+    state.windows = createWindowGrid(getOpenState());
     state.playerGridX = 4;
     state.playerGridY = 3;
     state.opponentX = 28;
     state.opponentDirection = 1;
-    state.modeStartedAt = Date.now();
-    state.winOwner = null;
     state.running = true;
     state.lastTimestamp = 0;
+    state.opponentTimerMs = 0;
+    state.levelBannerRemainingMs = 0;
     state.opponentTickCount = 0;
-
-    if (state.opponentIntervalId) {
-      window.clearInterval(state.opponentIntervalId);
-    }
-
-    state.opponentIntervalId = window.setInterval(() => {
-      if (disposed || !state.running || state.gameState === GAME_STATES.MENU) {
-        return;
-      }
-
-      if (state.gameState === GAME_STATES.FELIX_MODE) {
-        forceOpponentWindow(state.windows, WINDOW_STATES.broken);
-        seedOpponentWindow(state.windows, WINDOW_STATES.fixed);
-        state.score -= 25;
-      } else if (state.gameState === GAME_STATES.RALPH_MODE) {
-        forceOpponentWindow(state.windows, WINDOW_STATES.fixed);
-        seedOpponentWindow(state.windows, WINDOW_STATES.broken);
-        state.score -= 25;
-      }
-
-      state.opponentTickCount += 1;
-
-      emitStateUpdate();
-    }, OPPONENT_ACTION_MS);
+    state.gameOverNotified = false;
   }
 
   function resetAll() {
@@ -472,7 +412,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     }
     state.gameState = GAME_STATES.MENU;
     state.score = 0;
-    state.lives = PLAYER_LIVES;
+    state.level = 1;
+    state.timeLeftMs = START_TIME_MS;
     state.windows = createWindowGrid(WINDOW_STATES.broken);
     state.playerGridX = 4;
     state.playerGridY = 3;
@@ -480,14 +421,10 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     state.opponentDirection = 1;
     state.running = false;
     state.lastTimestamp = 0;
-    state.modeStartedAt = 0;
-    state.winOwner = null;
+    state.opponentTimerMs = 0;
+    state.levelBannerRemainingMs = 0;
     state.opponentTickCount = 0;
-
-    if (state.opponentIntervalId) {
-      window.clearInterval(state.opponentIntervalId);
-      state.opponentIntervalId = 0;
-    }
+    state.gameOverNotified = false;
   }
 
   function startMode(nextState) {
@@ -498,14 +435,14 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     emitStateUpdate();
   }
 
-  function finishGame(nextState, winner) {
-    if (disposed || state.gameState === GAME_STATES.WIN || state.gameState === GAME_STATES.GAME_OVER) {
+  function finishGame() {
+    if (disposed || state.gameState === GAME_STATES.GAME_OVER || state.gameOverNotified) {
       return;
     }
 
-    state.gameState = nextState;
+    state.gameState = GAME_STATES.GAME_OVER;
     state.running = false;
-    state.winOwner = winner || null;
+    state.gameOverNotified = true;
     emitStateUpdate();
     queueMicrotask(() => {
       if (disposed) {
@@ -515,9 +452,16 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     });
   }
 
-  function allWindowsMatchGoal() {
-    const goalState = state.gameState === GAME_STATES.FELIX_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken;
-    return countWindowsByState(state.windows, goalState) === GRID_ROWS * GRID_COLS;
+  function completeLevel() {
+    if (disposed) {
+      return;
+    }
+    state.level += 1;
+    state.timeLeftMs = nextLevelTimeMs(state.timeLeftMs);
+    state.windows = createWindowGrid(getOpenState());
+    state.opponentTimerMs = 0;
+    state.levelBannerRemainingMs = LEVEL_BANNER_DURATION_MS;
+    emitStateUpdate();
   }
 
   function drawBackground() {
@@ -588,12 +532,32 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     ctx.restore();
   }
 
+  function drawLevelBanner() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+    ctx.fillRect(54, 246, canvas.width - 108, 116);
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.font = '700 24px Inter, system-ui, sans-serif';
+    ctx.fillText(`LEVEL ${state.level}  +30s`, canvas.width / 2, canvas.height / 2);
+    ctx.restore();
+  }
+
   function updateMode(deltaTime) {
-    if (state.gameState === GAME_STATES.MENU) {
+    if (state.gameState === GAME_STATES.MENU || state.gameState === GAME_STATES.GAME_OVER) {
       return;
     }
 
-    const now = Date.now();
+    const deltaMs = deltaTime * 1000;
+    state.timeLeftMs = Math.max(0, state.timeLeftMs - deltaMs);
+    if (state.timeLeftMs === 0) {
+      finishGame();
+      return;
+    }
+
+    if (state.levelBannerRemainingMs > 0) {
+      state.levelBannerRemainingMs = Math.max(0, state.levelBannerRemainingMs - deltaMs);
+    }
 
     state.opponentX += state.opponentDirection * RALPH_MOVE_SPEED * deltaTime;
     if (state.opponentX <= 0) {
@@ -604,13 +568,15 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       state.opponentDirection = -1;
     }
 
-    if (now - state.modeStartedAt >= MATCH_DURATION_MS) {
-      finishGame(GAME_STATES.GAME_OVER, null);
-      return;
-    }
-
-    if (allWindowsMatchGoal()) {
-      finishGame(GAME_STATES.WIN, state.gameState === GAME_STATES.FELIX_MODE ? 'FELIX' : 'RALPH');
+    state.opponentTimerMs += deltaMs;
+    const opponentIntervalMs = getOpponentIntervalMs(state.level);
+    if (state.opponentTimerMs >= opponentIntervalMs) {
+      state.opponentTimerMs -= opponentIntervalMs;
+      state.opponentTickCount += 1;
+      const step = opponentStep(state.windows, getGoalState(), getOpenState());
+      if (step.changed) {
+        state.score = applyPenalty(state.score);
+      }
     }
 
     emitStateUpdate();
@@ -629,9 +595,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     drawOpponent();
     drawPlayer();
 
-    if (state.gameState === GAME_STATES.WIN) {
-      drawWinOverlay();
-      return;
+    if (state.levelBannerRemainingMs > 0) {
+      drawLevelBanner();
     }
 
     if (state.gameState === GAME_STATES.GAME_OVER) {
@@ -669,11 +634,14 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     if (disposed) {
       return;
     }
-    if (state.gameState === GAME_STATES.GAME_OVER || state.gameState === GAME_STATES.WIN) {
+    if (state.gameState === GAME_STATES.GAME_OVER) {
       if (isEnterKey(event)) {
         restartToMenu();
         event.preventDefault();
       }
+      return;
+    }
+    if (state.levelBannerRemainingMs > 0) {
       return;
     }
 
@@ -733,17 +701,20 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     }
 
     if (event.key === ' ' || event.key === 'Spacebar' || event.key === 'Space' || event.code === 'Space' || event.keyCode === 32 || event.which === 32) {
-      const goalState = state.gameState === GAME_STATES.FELIX_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken;
-      const oppositeState = goalState === WINDOW_STATES.fixed ? WINDOW_STATES.broken : WINDOW_STATES.fixed;
+      const goalState = getGoalState();
+      const openState = getOpenState();
 
       const cell = state.windows[state.playerGridY][state.playerGridX];
-      if (cell && cell.state === oppositeState) {
+      if (cell && cell.state === openState) {
         cell.state = goalState;
         state.score += 100;
         if (state.gameState === GAME_STATES.FELIX_MODE) {
           playSound(assets.fix, { volume: 0.10 });
         } else if (state.gameState === GAME_STATES.RALPH_MODE) {
           playSound(assets.smash, { volume: 0.15 });
+        }
+        if (isLevelComplete(state.windows, goalState)) {
+          completeLevel();
         }
       }
 
@@ -789,13 +760,14 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     });
   }
 
-  onStateUpdate({
+  lastEmittedState = {
     score: 0,
-    lives: PLAYER_LIVES,
+    level: 1,
+    secondsLeft: Math.ceil(START_TIME_MS / 1000),
     currentMode: GAME_STATES.MENU,
-    opponentTickCount: 0,
     gameState: GAME_STATES.LOADING
-  });
+  };
+  onStateUpdate(lastEmittedState);
 
   Promise.all(assetPromises)
     .then((loadedAssets) => {
@@ -834,19 +806,20 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       assetPromises = null;
       loadState = GAME_STATES.ERROR;
       console.error('Failed to load game assets');
-      onStateUpdate({
+      lastEmittedState = {
         score: 0,
-        lives: PLAYER_LIVES,
+        level: 1,
+        secondsLeft: Math.ceil(START_TIME_MS / 1000),
         currentMode: GAME_STATES.MENU,
-        opponentTickCount: 0,
         gameState: GAME_STATES.ERROR,
         error: 'Failed to load game assets'
-      });
+      };
+      onStateUpdate(lastEmittedState);
     });
 
   return {
     restart() {
-      if (disposed || (state.gameState !== GAME_STATES.WIN && state.gameState !== GAME_STATES.GAME_OVER)) {
+      if (disposed || state.gameState !== GAME_STATES.GAME_OVER) {
         return;
       }
       restartToMenu();
@@ -859,10 +832,6 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       state.running = false;
       window.cancelAnimationFrame(state.rafId);
       state.rafId = 0;
-      if (state.opponentIntervalId) {
-        window.clearInterval(state.opponentIntervalId);
-        state.opponentIntervalId = 0;
-      }
       if (keydownListenerAdded) {
         document.removeEventListener('keydown', handleKeyDown, true);
         keydownListenerAdded = false;
