@@ -22,7 +22,7 @@ const FELIX_DRAW_WIDTH = 56;
 const FELIX_DRAW_HEIGHT = 56;
 const RALPH_DRAW_WIDTH = 104;
 const RALPH_DRAW_HEIGHT = 92;
-const LEVEL_BANNER_DURATION_MS = 1500;
+const LEVEL_BANNER_MS = 2000;
 
 const WINDOW_STATES = {
   fixed: 0,
@@ -341,7 +341,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     rafId: 0,
     lastTimestamp: 0,
     opponentTimerMs: 0,
-    levelBannerRemainingMs: 0,
+    levelBannerElapsedMs: LEVEL_BANNER_MS,
+    levelBannerLevel: 0,
     opponentTickCount: 0,
     gameOverNotified: false
   };
@@ -401,7 +402,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     state.running = true;
     state.lastTimestamp = 0;
     state.opponentTimerMs = 0;
-    state.levelBannerRemainingMs = 0;
+    state.levelBannerElapsedMs = LEVEL_BANNER_MS;
+    state.levelBannerLevel = 0;
     state.opponentTickCount = 0;
     state.gameOverNotified = false;
   }
@@ -422,7 +424,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     state.running = false;
     state.lastTimestamp = 0;
     state.opponentTimerMs = 0;
-    state.levelBannerRemainingMs = 0;
+    state.levelBannerElapsedMs = LEVEL_BANNER_MS;
+    state.levelBannerLevel = 0;
     state.opponentTickCount = 0;
     state.gameOverNotified = false;
   }
@@ -456,12 +459,17 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     if (disposed) {
       return;
     }
+    state.levelBannerLevel = state.level;
     state.level += 1;
     state.timeLeftMs = nextLevelTimeMs(state.timeLeftMs);
     state.windows = createWindowGrid(getOpenState());
     state.opponentTimerMs = 0;
-    state.levelBannerRemainingMs = LEVEL_BANNER_DURATION_MS;
+    state.levelBannerElapsedMs = 0;
     emitStateUpdate();
+  }
+
+  function isLevelBannerActive() {
+    return state.levelBannerLevel > 0 && state.levelBannerElapsedMs < LEVEL_BANNER_MS;
   }
 
   function drawBackground() {
@@ -533,13 +541,39 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
   }
 
   function drawLevelBanner() {
+    const panelWidth = canvas.width * 0.82;
+    const panelHeight = canvas.height * 0.62;
+    const panelX = (canvas.width - panelWidth) / 2;
+    const panelY = (canvas.height - panelHeight) / 2;
+    const medal = assets.medals;
+    const medalHeight = Math.round(canvas.height * 0.27);
+    const medalWidth = medal && medal.naturalHeight
+      ? medalHeight * (medal.naturalWidth / medal.naturalHeight)
+      : 0;
+
     ctx.save();
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
-    ctx.fillRect(54, 246, canvas.width - 108, 116);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.82)';
+    ctx.fillRect(panelX, panelY, panelWidth, panelHeight);
+
+    if (medal && medalWidth > 0) {
+      const progress = Math.min(state.levelBannerElapsedMs / 250, 1);
+      const easedProgress = 1 - (1 - progress) ** 2;
+      const scale = 0.6 + easedProgress * 0.4;
+      const centerX = canvas.width / 2;
+      const centerY = panelY + panelHeight * 0.34;
+      ctx.save();
+      ctx.translate(centerX, centerY);
+      ctx.scale(scale, scale);
+      ctx.drawImage(medal, -medalWidth / 2, -medalHeight / 2, medalWidth, medalHeight);
+      ctx.restore();
+    }
+
     ctx.fillStyle = '#f8fafc';
     ctx.textAlign = 'center';
-    ctx.font = '700 24px Inter, system-ui, sans-serif';
-    ctx.fillText(`LEVEL ${state.level}  +30s`, canvas.width / 2, canvas.height / 2);
+    ctx.font = '800 28px monospace';
+    const textY = medal && medalWidth > 0 ? panelY + panelHeight - 78 : panelY + panelHeight / 2 - 12;
+    ctx.fillText(`LEVEL ${state.levelBannerLevel} CLEARED!`, canvas.width / 2, textY);
+    ctx.fillText(`+30s   NEXT: LEVEL ${state.levelBannerLevel + 1}`, canvas.width / 2, textY + 42);
     ctx.restore();
   }
 
@@ -549,14 +583,15 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     }
 
     const deltaMs = deltaTime * 1000;
+    if (isLevelBannerActive()) {
+      state.levelBannerElapsedMs = Math.min(LEVEL_BANNER_MS, state.levelBannerElapsedMs + deltaMs);
+      return;
+    }
+
     state.timeLeftMs = Math.max(0, state.timeLeftMs - deltaMs);
     if (state.timeLeftMs === 0) {
       finishGame();
       return;
-    }
-
-    if (state.levelBannerRemainingMs > 0) {
-      state.levelBannerRemainingMs = Math.max(0, state.levelBannerRemainingMs - deltaMs);
     }
 
     state.opponentX += state.opponentDirection * RALPH_MOVE_SPEED * deltaTime;
@@ -595,7 +630,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     drawOpponent();
     drawPlayer();
 
-    if (state.levelBannerRemainingMs > 0) {
+    if (isLevelBannerActive()) {
       drawLevelBanner();
     }
 
@@ -641,7 +676,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       }
       return;
     }
-    if (state.levelBannerRemainingMs > 0) {
+    if (isLevelBannerActive()) {
       return;
     }
 
