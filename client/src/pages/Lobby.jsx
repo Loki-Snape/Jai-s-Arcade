@@ -1,93 +1,188 @@
 import { useEffect, useRef, useState } from 'react';
 import Navbar from '../components/Navbar';
 import GameCard from '../components/GameCard';
-import axiosClient from '../api/axiosClient';
+import { games } from '../data/games';
+
+const PREF_KEY = 'arcade_lobby_music';
 
 export default function Lobby() {
-  const [games, setGames] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [isMusicPlaying, setIsMusicPlaying] = useState(true);
-  const audioRef = useRef(new Audio('/assets/lobby/audio/lobby_bgm.wav'));
+  const [musicState, setMusicState] = useState('waiting');
+  const audioRef = useRef(null);
+  const gestureListenersRef = useRef({ add: () => {}, remove: () => {} });
+  const playMusicRef = useRef(() => {});
 
   useEffect(() => {
-    let active = true;
+    const audio = new Audio('/assets/lobby/audio/lobby_bgm.wav');
+    audio.loop = true;
+    audioRef.current = audio;
+    let cancelled = false;
+    let listenersAttached = false;
+    let playAttempt = 0;
 
-    async function loadGames() {
+    const removeGestureListeners = () => {
+      if (!listenersAttached) {
+        return;
+      }
+      for (const eventName of ['pointerdown', 'pointerup', 'click', 'keydown', 'touchend']) {
+        window.removeEventListener(eventName, handleGesture, true);
+      }
+      listenersAttached = false;
+    };
+
+    const addGestureListeners = () => {
+      if (cancelled || listenersAttached) {
+        return;
+      }
+      for (const eventName of ['pointerdown', 'pointerup', 'click', 'keydown', 'touchend']) {
+        window.addEventListener(eventName, handleGesture, true);
+      }
+      listenersAttached = true;
+    };
+
+    const startPlayback = (savePreference = false) => {
+      const attempt = ++playAttempt;
       try {
-        setLoading(true);
-        setError('');
-
-        const response = await axiosClient.get('/api/games');
-        const nextGames = response.data.games || [];
-
-        if (active) {
-          setGames(nextGames);
-        }
-      } catch (fetchError) {
-        if (active) {
-          setError('Unable to load arcade roster.');
-          setGames([]);
-        }
-      } finally {
-        if (active) {
-          setLoading(false);
+        Promise.resolve(audio.play())
+          .then(() => {
+            if (cancelled) {
+              audio.pause();
+              audio.currentTime = 0;
+              return;
+            }
+            if (attempt !== playAttempt) {
+              return;
+            }
+            if (audio.paused) {
+              setMusicState('waiting');
+              return;
+            }
+            setMusicState('on');
+            if (savePreference) {
+              try {
+                window.localStorage.setItem(PREF_KEY, 'on');
+              } catch {}
+            }
+            removeGestureListeners();
+          })
+          .catch(() => {
+            if (!cancelled && attempt === playAttempt) {
+              setMusicState('waiting');
+              addGestureListeners();
+            }
+          });
+      } catch {
+        if (!cancelled && attempt === playAttempt) {
+          setMusicState('waiting');
+          addGestureListeners();
         }
       }
+    };
+
+    function handleGesture(event) {
+      if (event.target?.closest?.('.lobby-music-toggle')) {
+        return;
+      }
+      if (
+        event.type === 'keydown' &&
+        ['Escape', 'Shift', 'Control', 'Alt', 'Meta'].includes(event.key)
+      ) {
+        return;
+      }
+      startPlayback();
     }
 
-    loadGames();
+    gestureListenersRef.current = {
+      add: addGestureListeners,
+      remove: removeGestureListeners,
+    };
+    playMusicRef.current = (savePreference) => startPlayback(savePreference);
+
+    let savedPreference;
+    try {
+      savedPreference = window.localStorage.getItem(PREF_KEY);
+    } catch {}
+
+    if (savedPreference === 'off') {
+      setMusicState('off');
+    } else {
+      startPlayback();
+    }
 
     return () => {
-      active = false;
+      cancelled = true;
+      playAttempt += 1;
+      removeGestureListeners();
+      gestureListenersRef.current = { add: () => {}, remove: () => {} };
+      playMusicRef.current = () => {};
+      audio.pause();
+      audio.currentTime = 0;
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+      }
     };
   }, []);
 
-  useEffect(() => {
+  const handleMusicToggle = () => {
     const audio = audioRef.current;
-    audio.loop = true;
-
-    if (isMusicPlaying) { 
-      audio.play().catch(() => {}); 
-    } else { 
-      audio.pause(); 
+    if (!audio) {
+      return;
     }
 
-    return () => {
-      audio.pause(); 
-      audio.currentTime = 0;
-    };
-  }, [isMusicPlaying]);
-
-  // Ensure music completely stops when navigating away via GameCard
-  const handleGameSelect = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
+    if (musicState === 'on') {
+      audio.pause();
+      gestureListenersRef.current.remove();
+      setMusicState('off');
+      try {
+        window.localStorage.setItem(PREF_KEY, 'off');
+      } catch {}
+      return;
     }
+
+    try {
+      window.localStorage.setItem(PREF_KEY, 'on');
+    } catch {}
+    setMusicState('waiting');
+    playMusicRef.current(true);
+    gestureListenersRef.current.add();
   };
+
+  const musicLabel = {
+    on: '🎵 Music: ON',
+    off: '🔇 Music: OFF',
+    waiting: '🔇 Music: click anywhere to start',
+  }[musicState];
+  const compactMusicLabel = {
+    on: '🎵 ON',
+    off: '🔇 OFF',
+    waiting: '🔊'
+  }[musicState];
+  const musicAriaLabel = musicState === 'on'
+    ? 'Turn lobby music off'
+    : musicState === 'off'
+      ? 'Turn lobby music on'
+      : 'Click anywhere to start lobby music';
+  const musicToggle = (
+    <button
+      type="button"
+      className="lobby-music-toggle"
+      onClick={handleMusicToggle}
+      aria-pressed={musicState === 'on'}
+      aria-label={musicAriaLabel}
+    >
+      <span className="lobby-music-toggle__wide">{musicLabel}</span>
+      <span className="lobby-music-toggle__compact" aria-hidden="true">{compactMusicLabel}</span>
+    </button>
+  );
 
   return (
     <main className="lobby-page-shell">
-      <button
-        type="button"
-        className="lobby-music-toggle"
-        onClick={() => setIsMusicPlaying((current) => !current)}
-        aria-pressed={isMusicPlaying}
-        aria-label={isMusicPlaying ? 'Turn lobby music off' : 'Turn lobby music on'}
-      >
-        {isMusicPlaying ? '🎵 Music: ON' : '🔇 Music: OFF'}
-      </button>
-
-      <Navbar />
+      <Navbar musicToggle={musicToggle} />
       <header className="lobby-masthead">
         <p className="lobby-kicker">Press start</p>
         <h1 className="lobby-title">JAI&apos;S ARCADE</h1>
         <p className="lobby-subtitle">Twenty games. One neon cabinet wall.</p>
       </header>
-      {loading && <div className="status-pill lobby-status">Loading arcade roster...</div>}
-      {error && !loading && <div className="status-pill lobby-status lobby-status--error">{error}</div>}
-      <section className="game-grid" onClick={handleGameSelect}>
+      <section className="game-grid">
         {games.map((game) => (
           <GameCard key={game.id} game={game} />
         ))}

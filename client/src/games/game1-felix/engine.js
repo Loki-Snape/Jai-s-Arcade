@@ -1,5 +1,13 @@
 import { findGame } from '../../data/games';
-import { playManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
+import { playManagedAudio, registerManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
+import {
+  applyPenalty,
+  getOpponentIntervalMs,
+  isLevelComplete,
+  nextLevelTimeMs,
+  opponentStep,
+  START_TIME_MS
+} from './rules.js';
 
 export const game = findGame('game1-felix');
 
@@ -14,9 +22,7 @@ const FELIX_DRAW_WIDTH = 56;
 const FELIX_DRAW_HEIGHT = 56;
 const RALPH_DRAW_WIDTH = 104;
 const RALPH_DRAW_HEIGHT = 92;
-const PLAYER_LIVES = 3;
-const MATCH_DURATION_MS = 120000;
-const OPPONENT_ACTION_MS = 5000;
+const LEVEL_BANNER_MS = 2000;
 
 const WINDOW_STATES = {
   fixed: 0,
@@ -24,11 +30,12 @@ const WINDOW_STATES = {
 };
 
 const GAME_STATES = {
+  LOADING: 'LOADING',
+  ERROR: 'ERROR',
   MENU: 'MENU',
   FELIX_MODE: 'FELIX_MODE',
   RALPH_MODE: 'RALPH_MODE',
-  GAME_OVER: 'GAME_OVER',
-  WIN: 'WIN'
+  GAME_OVER: 'GAME_OVER'
 };
 
 const ASSET_PATHS = {
@@ -48,36 +55,102 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
-function loadImage(src) {
+function loadImage(src, trackPendingLoad, trackImage) {
   const image = new Image();
+  trackImage(image);
+
   const promise = new Promise((resolve, reject) => {
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error(`Failed to load image: ${src}`));
+    let settled = false;
+    let unregister = () => {};
+    const cleanup = () => {
+      image.onload = null;
+      image.onerror = null;
+    };
+    const cancel = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      image.removeAttribute('src');
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
+
+    unregister = trackPendingLoad(cancel);
+    image.onload = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      resolve(image);
+    };
+    image.onerror = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      reject(new Error(`Failed to load image: ${src}`));
+    };
   });
 
   image.src = src;
   return { image, promise };
 }
 
-function loadAudio(src) {
+function loadAudio(src, trackPendingLoad, trackAudio) {
   const audio = new Audio();
+  trackAudio(audio);
   const promise = new Promise((resolve, reject) => {
+    let settled = false;
+    let unregister = () => {};
     const cleanup = () => {
       audio.removeEventListener('canplaythrough', onReady);
       audio.removeEventListener('loadeddata', onReady);
       audio.removeEventListener('error', onError);
     };
+    const cancel = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      try {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      } catch (_error) {
+        // Ignore media shutdown errors while cancelling a load.
+      }
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
 
     const onReady = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       cleanup();
+      unregister();
       resolve(audio);
     };
 
     const onError = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       cleanup();
+      unregister();
       reject(new Error(`Failed to load audio: ${src}`));
     };
 
+    unregister = trackPendingLoad(cancel);
     audio.addEventListener('canplaythrough', onReady, { once: true });
     audio.addEventListener('loadeddata', onReady, { once: true });
     audio.addEventListener('error', onError, { once: true });
@@ -96,70 +169,6 @@ function createWindowGrid(initialState = WINDOW_STATES.broken) {
       state: initialState
     }))
   );
-}
-
-function pickRandomCell(windows) {
-  const rowIndex = Math.floor(Math.random() * GRID_ROWS);
-  const columnIndex = Math.floor(Math.random() * GRID_COLS);
-  return windows[rowIndex][columnIndex];
-}
-
-function ensureOpponentTarget(windows, targetState, replacementState) {
-  if (findRandomWindowByState(windows, targetState)) {
-    return;
-  }
-
-  const cell = pickRandomCell(windows);
-  if (cell) {
-    cell.state = replacementState;
-  }
-}
-
-function forceOpponentWindow(windows, nextState) {
-  const cell = pickRandomCell(windows);
-  if (cell) {
-    cell.state = nextState;
-  }
-}
-
-function seedOpponentWindow(windows, targetState) {
-  if (findRandomWindowByState(windows, targetState)) {
-    return;
-  }
-
-  const cell = pickRandomCell(windows);
-  if (cell) {
-    cell.state = targetState;
-  }
-}
-
-function countWindowsByState(windows, targetState) {
-  let total = 0;
-  windows.forEach((row) => {
-    row.forEach((cell) => {
-      if (cell.state === targetState) {
-        total += 1;
-      }
-    });
-  });
-  return total;
-}
-
-function findRandomWindowByState(windows, targetState) {
-  const matches = [];
-  windows.forEach((row, rowIndex) => {
-    row.forEach((cell, columnIndex) => {
-      if (cell.state === targetState) {
-        matches.push({ rowIndex, columnIndex });
-      }
-    });
-  });
-
-  if (matches.length === 0) {
-    return null;
-  }
-
-  return matches[Math.floor(Math.random() * matches.length)];
 }
 
 function gridLayout(canvas) {
@@ -227,26 +236,81 @@ function isEnterKey(event) {
   return event.key === 'Enter' || event.code === 'Enter' || event.keyCode === 13 || event.which === 13;
 }
 
-export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = () => {}) {
+export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = () => {} } = {}) {
+  let disposed = false;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    return () => {};
+    onStateUpdate({
+      score: 0,
+      level: 1,
+      secondsLeft: Math.ceil(START_TIME_MS / 1000),
+      currentMode: GAME_STATES.MENU,
+      gameState: GAME_STATES.ERROR,
+      phase: 'menu',
+      error: 'Unable to initialize game canvas'
+    });
+    return {
+      restart() {},
+      dispose() {
+        disposed = true;
+      }
+    };
   }
 
-  const assetEntries = {
-    bg: loadImage(ASSET_PATHS.bg),
-    brokenWindow: loadImage(ASSET_PATHS.brokenWindow),
-    fixedWindow: loadImage(ASSET_PATHS.fixedWindow),
-    ralph: loadImage(ASSET_PATHS.ralph),
-    felix: loadImage(ASSET_PATHS.felix),
-    medals: loadImage(ASSET_PATHS.medals),
-    bgm: loadAudio(ASSET_PATHS.bgm),
-    fix: loadAudio(ASSET_PATHS.fix),
-    smash: loadAudio(ASSET_PATHS.smash),
-    jump: loadAudio(ASSET_PATHS.jump)
+  const pendingAssetLoads = new Set();
+  const loadedImages = new Set();
+  const audioElements = new Set();
+  const managedAudioCleanups = new Map();
+  const registerAudioForCleanup = (audio) => {
+    if (audio && !managedAudioCleanups.has(audio)) {
+      managedAudioCleanups.set(audio, registerManagedAudio(audio));
+    }
+  };
+  const playSound = (audio, options) => {
+    if (disposed || !audio) {
+      return Promise.resolve();
+    }
+    registerAudioForCleanup(audio);
+    try {
+      return playManagedAudio(audio, options).catch(() => {});
+    } catch (_error) {
+      return Promise.resolve();
+    }
+  };
+  const trackPendingLoad = (cancel) => {
+    pendingAssetLoads.add(cancel);
+    return () => pendingAssetLoads.delete(cancel);
+  };
+  const trackImage = (image) => loadedImages.add(image);
+  const trackAudio = (audio) => audioElements.add(audio);
+
+  let assetEntries = {
+    bg: loadImage(ASSET_PATHS.bg, trackPendingLoad, trackImage),
+    brokenWindow: loadImage(ASSET_PATHS.brokenWindow, trackPendingLoad, trackImage),
+    fixedWindow: loadImage(ASSET_PATHS.fixedWindow, trackPendingLoad, trackImage),
+    ralph: loadImage(ASSET_PATHS.ralph, trackPendingLoad, trackImage),
+    felix: loadImage(ASSET_PATHS.felix, trackPendingLoad, trackImage),
+    medals: loadImage(ASSET_PATHS.medals, trackPendingLoad, trackImage),
+    bgm: loadAudio(ASSET_PATHS.bgm, trackPendingLoad, trackAudio),
+    fix: loadAudio(ASSET_PATHS.fix, trackPendingLoad, trackAudio),
+    smash: loadAudio(ASSET_PATHS.smash, trackPendingLoad, trackAudio),
+    jump: loadAudio(ASSET_PATHS.jump, trackPendingLoad, trackAudio)
   };
 
-  const assetPromises = Object.values(assetEntries).map((entry) => entry.promise);
+  const requiredAssetKeys = new Set(['bg', 'brokenWindow', 'fixedWindow', 'ralph', 'felix']);
+  let assetPromises = Object.entries(assetEntries).map(([key, entry]) => {
+    if (requiredAssetKeys.has(key)) {
+      return entry.promise;
+    }
+
+    return entry.promise.catch((error) => {
+      if (disposed || error.message === 'Asset loading cancelled') {
+        return null;
+      }
+      console.warn(`Failed to load optional game asset: ${key}`);
+      return null;
+    });
+  });
 
   const assets = {
     bg: null,
@@ -260,11 +324,16 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
     smash: null,
     jump: null
   };
+  let loadState = GAME_STATES.LOADING;
+  let keydownListenerAdded = false;
+  let startBgmOnGesture = null;
 
   const state = {
     gameState: GAME_STATES.MENU,
+    mode: GAME_STATES.MENU,
     score: 0,
-    lives: PLAYER_LIVES,
+    level: 1,
+    timeLeftMs: START_TIME_MS,
     windows: createWindowGrid(),
     playerGridX: 4,
     playerGridY: 3,
@@ -273,69 +342,100 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
     running: false,
     rafId: 0,
     lastTimestamp: 0,
-    winOwner: null,
-    modeStartedAt: 0,
-    opponentIntervalId: 0,
-    opponentTickCount: 0
+    opponentTimerMs: 0,
+    levelBannerElapsedMs: LEVEL_BANNER_MS,
+    levelBannerLevel: 0,
+    opponentTickCount: 0,
+    gameOverNotified: false
+  };
+  let lastEmittedState = null;
+
+  const getPublicGameState = () => {
+    if (loadState === GAME_STATES.LOADING || loadState === GAME_STATES.ERROR) {
+      return loadState;
+    }
+    if (state.gameState === GAME_STATES.MENU) {
+      return GAME_STATES.MENU;
+    }
+    if (state.gameState === GAME_STATES.FELIX_MODE || state.gameState === GAME_STATES.RALPH_MODE) {
+      return 'PLAYING';
+    }
+    return state.gameState;
+  };
+
+  const getModeGameId = () => {
+    if (state.mode === GAME_STATES.FELIX_MODE) {
+      return 'game1-felix-fix';
+    }
+    if (state.mode === GAME_STATES.RALPH_MODE) {
+      return 'game1-felix-wreck';
+    }
+    return null;
   };
 
   function emitStateUpdate() {
-    onStateUpdate({
+    if (disposed) {
+      return;
+    }
+    const nextState = {
       score: state.score,
-      lives: state.lives,
+      level: state.level,
+      secondsLeft: Math.ceil(state.timeLeftMs / 1000),
       currentMode: state.gameState,
-      opponentTickCount: state.opponentTickCount
-    });
+      gameId: getModeGameId(),
+      gameState: getPublicGameState(),
+      phase: getPublicGameState() === GAME_STATES.MENU
+        ? 'menu'
+        : getPublicGameState() === GAME_STATES.GAME_OVER
+          ? 'over'
+          : 'playing'
+    };
+    if (lastEmittedState && Object.keys(nextState).every((key) => lastEmittedState[key] === nextState[key])) {
+      return;
+    }
+    lastEmittedState = nextState;
+    onStateUpdate(nextState);
   }
 
+  const getGoalState = () => (
+    state.gameState === GAME_STATES.FELIX_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken
+  );
+  const getOpenState = () => (
+    getGoalState() === WINDOW_STATES.fixed ? WINDOW_STATES.broken : WINDOW_STATES.fixed
+  );
+
   function resetModeState(nextState) {
+    if (disposed) {
+      return;
+    }
     state.gameState = nextState;
+    state.mode = nextState;
     state.score = 0;
-    state.lives = PLAYER_LIVES;
-    state.windows = createWindowGrid(nextState === GAME_STATES.RALPH_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken);
-    seedOpponentWindow(
-      state.windows,
-      nextState === GAME_STATES.FELIX_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken
-    );
+    state.level = 1;
+    state.timeLeftMs = START_TIME_MS;
+    state.windows = createWindowGrid(getOpenState());
     state.playerGridX = 4;
     state.playerGridY = 3;
     state.opponentX = 28;
     state.opponentDirection = 1;
-    state.modeStartedAt = Date.now();
-    state.winOwner = null;
     state.running = true;
     state.lastTimestamp = 0;
+    state.opponentTimerMs = 0;
+    state.levelBannerElapsedMs = LEVEL_BANNER_MS;
+    state.levelBannerLevel = 0;
     state.opponentTickCount = 0;
-
-    if (state.opponentIntervalId) {
-      window.clearInterval(state.opponentIntervalId);
-    }
-
-    state.opponentIntervalId = window.setInterval(() => {
-      if (!state.running || state.gameState === GAME_STATES.MENU) {
-        return;
-      }
-
-      if (state.gameState === GAME_STATES.FELIX_MODE) {
-        forceOpponentWindow(state.windows, WINDOW_STATES.broken);
-        seedOpponentWindow(state.windows, WINDOW_STATES.fixed);
-        state.score -= 25;
-      } else if (state.gameState === GAME_STATES.RALPH_MODE) {
-        forceOpponentWindow(state.windows, WINDOW_STATES.fixed);
-        seedOpponentWindow(state.windows, WINDOW_STATES.broken);
-        state.score -= 25;
-      }
-
-      state.opponentTickCount += 1;
-
-      emitStateUpdate();
-    }, OPPONENT_ACTION_MS);
+    state.gameOverNotified = false;
   }
 
   function resetAll() {
+    if (disposed) {
+      return;
+    }
     state.gameState = GAME_STATES.MENU;
+    state.mode = GAME_STATES.MENU;
     state.score = 0;
-    state.lives = PLAYER_LIVES;
+    state.level = 1;
+    state.timeLeftMs = START_TIME_MS;
     state.windows = createWindowGrid(WINDOW_STATES.broken);
     state.playerGridX = 4;
     state.playerGridY = 3;
@@ -343,36 +443,53 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
     state.opponentDirection = 1;
     state.running = false;
     state.lastTimestamp = 0;
-    state.modeStartedAt = 0;
-    state.winOwner = null;
+    state.opponentTimerMs = 0;
+    state.levelBannerElapsedMs = LEVEL_BANNER_MS;
+    state.levelBannerLevel = 0;
     state.opponentTickCount = 0;
-
-    if (state.opponentIntervalId) {
-      window.clearInterval(state.opponentIntervalId);
-      state.opponentIntervalId = 0;
-    }
+    state.gameOverNotified = false;
   }
 
   function startMode(nextState) {
+    if (disposed) {
+      return;
+    }
     resetModeState(nextState);
     emitStateUpdate();
   }
 
-  function finishGame(nextState, winner) {
-    if (state.gameState === GAME_STATES.WIN || state.gameState === GAME_STATES.GAME_OVER) {
+  function finishGame() {
+    if (disposed || state.gameState === GAME_STATES.GAME_OVER || state.gameOverNotified) {
       return;
     }
 
-    state.gameState = nextState;
+    state.gameState = GAME_STATES.GAME_OVER;
     state.running = false;
-    state.winOwner = winner || null;
+    state.gameOverNotified = true;
     emitStateUpdate();
-    queueMicrotask(() => onGameOver(state.score));
+    queueMicrotask(() => {
+      if (disposed) {
+        return;
+      }
+      onGameOver(state.score, { gameId: getModeGameId() });
+    });
   }
 
-  function allWindowsMatchGoal() {
-    const goalState = state.gameState === GAME_STATES.FELIX_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken;
-    return countWindowsByState(state.windows, goalState) === GRID_ROWS * GRID_COLS;
+  function completeLevel() {
+    if (disposed) {
+      return;
+    }
+    state.levelBannerLevel = state.level;
+    state.level += 1;
+    state.timeLeftMs = nextLevelTimeMs(state.timeLeftMs);
+    state.windows = createWindowGrid(getOpenState());
+    state.opponentTimerMs = 0;
+    state.levelBannerElapsedMs = 0;
+    emitStateUpdate();
+  }
+
+  function isLevelBannerActive() {
+    return state.levelBannerLevel > 0 && state.levelBannerElapsedMs < LEVEL_BANNER_MS;
   }
 
   function drawBackground() {
@@ -403,52 +520,59 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
     drawImage(ctx, image, bounds.x, bounds.y, bounds.width, bounds.height);
   }
 
-  function drawMenu() {
+  function drawLevelBanner() {
+    const panelWidth = canvas.width * 0.82;
+    const panelHeight = canvas.height * 0.62;
+    const panelX = (canvas.width - panelWidth) / 2;
+    const panelY = (canvas.height - panelHeight) / 2;
+    const medal = assets.medals;
+    const medalHeight = Math.round(canvas.height * 0.27);
+    const medalWidth = medal && medal.naturalHeight
+      ? medalHeight * (medal.naturalWidth / medal.naturalHeight)
+      : 0;
+
     ctx.save();
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
-    ctx.fillRect(54, 246, canvas.width - 108, 116);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.82)';
+    ctx.fillRect(panelX, panelY, panelWidth, panelHeight);
+
+    if (medal && medalWidth > 0) {
+      const progress = Math.min(state.levelBannerElapsedMs / 250, 1);
+      const easedProgress = 1 - (1 - progress) ** 2;
+      const scale = 0.6 + easedProgress * 0.4;
+      const centerX = canvas.width / 2;
+      const centerY = panelY + panelHeight * 0.34;
+      ctx.save();
+      ctx.translate(centerX, centerY);
+      ctx.scale(scale, scale);
+      ctx.drawImage(medal, -medalWidth / 2, -medalHeight / 2, medalWidth, medalHeight);
+      ctx.restore();
+    }
+
     ctx.fillStyle = '#f8fafc';
     ctx.textAlign = 'center';
-    ctx.font = '700 24px Inter, system-ui, sans-serif';
-    ctx.fillText('Press F for Felix Mode', canvas.width / 2, 288);
-    ctx.fillText('Press R for Ralph Mode', canvas.width / 2, 322);
-    ctx.restore();
-  }
-
-  function drawWinOverlay() {
-    ctx.save();
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (assets.medals) {
-      const medalSize = 160;
-      const medalX = (canvas.width - medalSize) / 2;
-      const medalY = (canvas.height - medalSize) / 2 - 60;
-      ctx.drawImage(assets.medals, medalX, medalY, medalSize, medalSize);
-    }
-    ctx.fillStyle = '#ffffff';
     ctx.font = '800 28px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('YOU WIN! Press ENTER to Restart', canvas.width / 2, canvas.height / 2 + 90);
-    ctx.restore();
-  }
-
-  function drawGameOverOverlay() {
-    ctx.save();
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.68)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#ef4444';
-    ctx.font = '800 30px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('GAME OVER! Press ENTER to Restart', canvas.width / 2, canvas.height / 2);
+    const textY = medal && medalWidth > 0 ? panelY + panelHeight - 78 : panelY + panelHeight / 2 - 12;
+    ctx.fillText(`LEVEL ${state.levelBannerLevel} CLEARED!`, canvas.width / 2, textY);
+    ctx.fillText(`+30s   NEXT: LEVEL ${state.levelBannerLevel + 1}`, canvas.width / 2, textY + 42);
     ctx.restore();
   }
 
   function updateMode(deltaTime) {
-    if (state.gameState === GAME_STATES.MENU) {
+    if (state.gameState === GAME_STATES.MENU || state.gameState === GAME_STATES.GAME_OVER) {
       return;
     }
 
-    const now = Date.now();
+    const deltaMs = deltaTime * 1000;
+    if (isLevelBannerActive()) {
+      state.levelBannerElapsedMs = Math.min(LEVEL_BANNER_MS, state.levelBannerElapsedMs + deltaMs);
+      return;
+    }
+
+    state.timeLeftMs = Math.max(0, state.timeLeftMs - deltaMs);
+    if (state.timeLeftMs === 0) {
+      finishGame();
+      return;
+    }
 
     state.opponentX += state.opponentDirection * RALPH_MOVE_SPEED * deltaTime;
     if (state.opponentX <= 0) {
@@ -459,13 +583,15 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
       state.opponentDirection = -1;
     }
 
-    if (now - state.modeStartedAt >= MATCH_DURATION_MS) {
-      finishGame(GAME_STATES.GAME_OVER, null);
-      return;
-    }
-
-    if (allWindowsMatchGoal()) {
-      finishGame(GAME_STATES.WIN, state.gameState === GAME_STATES.FELIX_MODE ? 'FELIX' : 'RALPH');
+    state.opponentTimerMs += deltaMs;
+    const opponentIntervalMs = getOpponentIntervalMs(state.level);
+    if (state.opponentTimerMs >= opponentIntervalMs) {
+      state.opponentTimerMs -= opponentIntervalMs;
+      state.opponentTickCount += 1;
+      const step = opponentStep(state.windows, getGoalState(), getOpenState());
+      if (step.changed) {
+        state.score = applyPenalty(state.score);
+      }
     }
 
     emitStateUpdate();
@@ -476,7 +602,6 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
     drawBackground();
 
     if (state.gameState === GAME_STATES.MENU) {
-      drawMenu();
       return;
     }
 
@@ -484,18 +609,14 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
     drawOpponent();
     drawPlayer();
 
-    if (state.gameState === GAME_STATES.WIN) {
-      drawWinOverlay();
-      return;
+    if (isLevelBannerActive()) {
+      drawLevelBanner();
     }
 
-    if (state.gameState === GAME_STATES.GAME_OVER) {
-      drawGameOverOverlay();
-    }
   }
 
   function loop(timestamp) {
-    if (!state.running) {
+    if (disposed || !state.running) {
       return;
     }
 
@@ -510,18 +631,28 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
   }
 
   function restartToMenu() {
+    if (disposed) {
+      return;
+    }
     resetAll();
     emitStateUpdate();
     state.running = true;
+    window.cancelAnimationFrame(state.rafId);
     state.rafId = window.requestAnimationFrame(loop);
   }
 
   function handleKeyDown(event) {
-    if (state.gameState === GAME_STATES.GAME_OVER || state.gameState === GAME_STATES.WIN) {
+    if (disposed) {
+      return;
+    }
+    if (state.gameState === GAME_STATES.GAME_OVER) {
       if (isEnterKey(event)) {
         restartToMenu();
         event.preventDefault();
       }
+      return;
+    }
+    if (isLevelBannerActive()) {
       return;
     }
 
@@ -562,7 +693,7 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
       const nextGridY = clamp(state.playerGridY - 1, 0, GRID_ROWS - 1);
       if (nextGridY !== state.playerGridY) {
         state.playerGridY = nextGridY;
-        playManagedAudio(assets.jump, { volume: 0.05 }).catch(() => {});
+        playSound(assets.jump, { volume: 0.05 });
       }
       emitStateUpdate();
       event.preventDefault();
@@ -573,7 +704,7 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
       const nextGridY = clamp(state.playerGridY + 1, 0, GRID_ROWS - 1);
       if (nextGridY !== state.playerGridY) {
         state.playerGridY = nextGridY;
-        playManagedAudio(assets.jump, { volume: 0.05 }).catch(() => {});
+        playSound(assets.jump, { volume: 0.05 });
       }
       emitStateUpdate();
       event.preventDefault();
@@ -581,17 +712,20 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
     }
 
     if (event.key === ' ' || event.key === 'Spacebar' || event.key === 'Space' || event.code === 'Space' || event.keyCode === 32 || event.which === 32) {
-      const goalState = state.gameState === GAME_STATES.FELIX_MODE ? WINDOW_STATES.fixed : WINDOW_STATES.broken;
-      const oppositeState = goalState === WINDOW_STATES.fixed ? WINDOW_STATES.broken : WINDOW_STATES.fixed;
+      const goalState = getGoalState();
+      const openState = getOpenState();
 
       const cell = state.windows[state.playerGridY][state.playerGridX];
-      if (cell && cell.state === oppositeState) {
+      if (cell && cell.state === openState) {
         cell.state = goalState;
         state.score += 100;
         if (state.gameState === GAME_STATES.FELIX_MODE) {
-          playManagedAudio(assets.fix, { volume: 0.10 }).catch(() => {});
+          playSound(assets.fix, { volume: 0.10 });
         } else if (state.gameState === GAME_STATES.RALPH_MODE) {
-          playManagedAudio(assets.smash, { volume: 0.15 }).catch(() => {});
+          playSound(assets.smash, { volume: 0.15 });
+        }
+        if (isLevelComplete(state.windows, goalState)) {
+          completeLevel();
         }
       }
 
@@ -600,49 +734,154 @@ export function startFelixGame(canvas, onGameOver = () => {}, onStateUpdate = ()
     }
   }
 
+  function removeBgmGestureListeners() {
+    if (!startBgmOnGesture) {
+      return;
+    }
+    window.removeEventListener('pointerdown', startBgmOnGesture);
+    window.removeEventListener('keydown', startBgmOnGesture);
+    startBgmOnGesture = null;
+  }
+
+  function attachBgmGestureListeners() {
+    if (disposed || startBgmOnGesture) {
+      return;
+    }
+    startBgmOnGesture = () => {
+      if (disposed) {
+        return;
+      }
+      removeBgmGestureListeners();
+      registerAudioForCleanup(assets.bgm);
+      playSound(assets.bgm, { loop: true, volume: 0.45 });
+    };
+    window.addEventListener('pointerdown', startBgmOnGesture);
+    window.addEventListener('keydown', startBgmOnGesture);
+  }
+
+  function startBgm() {
+    if (disposed || !assets.bgm) {
+      return;
+    }
+    registerAudioForCleanup(assets.bgm);
+    playManagedAudio(assets.bgm, { loop: true, volume: 0.45 }).catch(() => {
+      if (!disposed) {
+        attachBgmGestureListeners();
+      }
+    });
+  }
+
+  lastEmittedState = {
+    score: 0,
+    level: 1,
+    secondsLeft: Math.ceil(START_TIME_MS / 1000),
+    currentMode: GAME_STATES.MENU,
+    gameState: GAME_STATES.LOADING,
+    phase: 'menu'
+  };
+  onStateUpdate(lastEmittedState);
+
   Promise.all(assetPromises)
     .then((loadedAssets) => {
+      if (disposed) {
+        return;
+      }
       Object.keys(assetEntries).forEach((key, index) => {
-        const entry = assetEntries[key];
-        assets[key] = entry.image || entry.audio || loadedAssets[index];
+        assets[key] = loadedAssets[index];
       });
+      assetEntries = null;
+      assetPromises = null;
 
       stopAllManagedAudio();
-      if (assets.bgm) {
-        playManagedAudio(assets.bgm, { loop: true, volume: 0.45 }).catch(() => {
-          const startBgmOnGesture = () => {
-            playManagedAudio(assets.bgm, { loop: true, volume: 0.45 }).catch(() => {});
-            window.removeEventListener('pointerdown', startBgmOnGesture);
-            window.removeEventListener('keydown', startBgmOnGesture);
-          };
+      startBgm();
 
-          window.addEventListener('pointerdown', startBgmOnGesture, { once: true });
-          window.addEventListener('keydown', startBgmOnGesture, { once: true });
-        });
+      if (disposed) {
+        return;
       }
-
       state.running = true;
       state.gameState = GAME_STATES.MENU;
+      loadState = null;
       emitStateUpdate();
-      document.addEventListener('keydown', handleKeyDown, true);
+      if (disposed) {
+        return;
+      }
+      document.addEventListener('keydown', handleKeyDown);
+      keydownListenerAdded = true;
       state.rafId = window.requestAnimationFrame(loop);
     })
-    .catch((error) => {
-      console.error('Failed to initialize Felix engine:', error);
+    .catch(() => {
+      if (disposed) {
+        return;
+      }
+      [...pendingAssetLoads].forEach((cancel) => cancel());
+      assetEntries = null;
+      assetPromises = null;
+      loadState = GAME_STATES.ERROR;
+      console.error('Failed to load game assets');
+      lastEmittedState = {
+        score: 0,
+        level: 1,
+        secondsLeft: Math.ceil(START_TIME_MS / 1000),
+        currentMode: GAME_STATES.MENU,
+        gameState: GAME_STATES.ERROR,
+        phase: 'menu',
+        error: 'Failed to load game assets'
+      };
+      onStateUpdate(lastEmittedState);
     });
 
-  return () => {
-    state.running = false;
-    window.cancelAnimationFrame(state.rafId);
-    if (state.opponentIntervalId) {
-      window.clearInterval(state.opponentIntervalId);
-    }
-    document.removeEventListener('keydown', handleKeyDown, true);
-    stopAllManagedAudio();
-
-    if (assets.bgm) {
-      assets.bgm.pause();
-      assets.bgm.currentTime = 0;
+  return {
+    restart(gameId) {
+      if (disposed) {
+        return;
+      }
+      if (state.gameState === GAME_STATES.GAME_OVER) {
+        restartToMenu();
+      }
+      if (state.gameState === GAME_STATES.MENU) {
+        startMode(gameId === 'game1-felix-wreck' ? GAME_STATES.RALPH_MODE : GAME_STATES.FELIX_MODE);
+      }
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      state.running = false;
+      window.cancelAnimationFrame(state.rafId);
+      state.rafId = 0;
+      if (keydownListenerAdded) {
+        document.removeEventListener('keydown', handleKeyDown);
+        keydownListenerAdded = false;
+      }
+      removeBgmGestureListeners();
+      [...pendingAssetLoads].forEach((cancel) => cancel());
+      pendingAssetLoads.clear();
+      stopAllManagedAudio();
+      managedAudioCleanups.forEach((unregister) => unregister());
+      managedAudioCleanups.clear();
+      audioElements.forEach((audio) => {
+        try {
+          audio.pause();
+          audio.currentTime = 0;
+          audio.removeAttribute('src');
+          audio.load();
+        } catch (_error) {
+          // Ignore media shutdown errors during disposal.
+        }
+      });
+      audioElements.clear();
+      loadedImages.forEach((image) => {
+        image.onload = null;
+        image.onerror = null;
+        image.removeAttribute('src');
+      });
+      loadedImages.clear();
+      assetEntries = null;
+      assetPromises = null;
+      Object.keys(assets).forEach((key) => {
+        assets[key] = null;
+      });
     }
   };
 }

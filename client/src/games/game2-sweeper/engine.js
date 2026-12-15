@@ -1,11 +1,19 @@
 import { findGame } from '../../data/games';
-import { playManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
+import { playManagedAudio, registerManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
+import {
+  getGhostIntervalMs,
+  levelBonus,
+  LEVEL_BANNER_MS,
+  ORBS_PER_LEVEL,
+  pickGhostSpawn,
+  pickOrbTiles,
+  reachableTiles
+} from './rules.js';
 
 export const game = findGame('game2-sweeper');
 
 const GRID_ROWS = 15;
 const GRID_COLS = 20;
-const ENTITY_MOVE_MS = 600;
 
 const TILE_VALUES = {
   FLOOR: 0,
@@ -14,9 +22,10 @@ const TILE_VALUES = {
 };
 
 const GAME_STATES = {
+  LOADING: 'LOADING',
   PLAYING: 'PLAYING',
-  WIN: 'WIN',
-  GAME_OVER: 'GAME_OVER'
+  GAME_OVER: 'GAME_OVER',
+  ERROR: 'ERROR'
 };
 
 const ASSET_PATHS = {
@@ -30,29 +39,64 @@ const ASSET_PATHS = {
 const AUDIO_PATHS = {
   bgm: '/assets/game02_sweeper/audio/bgm.wav',
   collect: '/assets/game02_sweeper/audio/collect.mp3',
-  caught: '/assets/game02_sweeper/audio/caught.wav'
+  caught: '/assets/game02_sweeper/audio/caught.wav',
+  levelup: '/assets/game02_sweeper/audio/levelup.wav'
 };
 
 function makeGrid(rows, cols, fillValue) {
   return Array.from({ length: rows }, () => Array.from({ length: cols }, () => fillValue));
 }
 
-function loadImageAsset(src) {
+function loadImageAsset(src, trackPendingLoad) {
   return new Promise((resolve, reject) => {
     const image = new Image();
-    image.onload = () => resolve(image);
+    let settled = false;
+    let unregister = () => {};
+    const cleanup = () => {
+      image.onload = null;
+      image.onerror = null;
+    };
+    const cancel = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      image.removeAttribute('src');
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
+    unregister = trackPendingLoad(cancel);
+
+    image.onload = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      resolve(image);
+    };
     image.onerror = () => {
-      console.error('Failed to load:', src);
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
       reject(new Error(`Failed to load image: ${src}`));
     };
     image.src = src;
   });
 }
 
-function loadAudioAsset(src) {
+function loadAudioAsset(src, trackPendingLoad, trackAudioAsset) {
   return new Promise((resolve, reject) => {
     const audio = new Audio();
+    trackAudioAsset(audio);
     audio.preload = 'auto';
+    let settled = false;
+    let unregister = () => {};
 
     const cleanup = () => {
       audio.removeEventListener('canplaythrough', onReady);
@@ -60,17 +104,44 @@ function loadAudioAsset(src) {
       audio.removeEventListener('error', onError);
     };
 
-    const onReady = () => {
+    const cancel = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       cleanup();
+      try {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      } catch (_error) {
+        // Ignore media shutdown errors while cancelling an asset request.
+      }
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
+
+    const onReady = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
       resolve(audio);
     };
 
     const onError = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       cleanup();
-      console.error('Failed to load:', src);
+      unregister();
       reject(new Error(`Failed to load audio: ${src}`));
     };
 
+    unregister = trackPendingLoad(cancel);
     audio.addEventListener('canplaythrough', onReady, { once: true });
     audio.addEventListener('loadeddata', onReady, { once: true });
     audio.addEventListener('error', onError, { once: true });
@@ -102,28 +173,10 @@ function buildLevelMatrix() {
     levelMatrix[row][column] = TILE_VALUES.WALL;
   });
 
-  const nodeSlots = [];
-  for (let row = 1; row < GRID_ROWS - 1; row += 1) {
-    for (let column = 1; column < GRID_COLS - 1; column += 1) {
-      if (levelMatrix[row][column] === TILE_VALUES.FLOOR) {
-        nodeSlots.push([row, column]);
-      }
-    }
-  }
-
-  for (let index = nodeSlots.length - 1; index > 0; index -= 1) {
-    const swapIndex = Math.floor(Math.random() * (index + 1));
-    [nodeSlots[index], nodeSlots[swapIndex]] = [nodeSlots[swapIndex], nodeSlots[index]];
-  }
-
-  nodeSlots.slice(0, 15).forEach(([row, column]) => {
-    levelMatrix[row][column] = TILE_VALUES.NODE;
-  });
-
   return levelMatrix;
 }
 
-function countNodes(levelMatrix) {
+function countOrbs(levelMatrix) {
   let total = 0;
   levelMatrix.forEach((row) => {
     row.forEach((cell) => {
@@ -214,28 +267,45 @@ function drawTexture(context, texture, fallback, x, y, size) {
 
 function playAudio(audio) {
   if (!audio) {
-    return Promise.reject(new Error('No audio'));
+    return Promise.resolve();
   }
 
   try {
     audio.currentTime = 0;
-    const playResult = audio.play();
-    return playResult;
-  } catch (_error) {
-    return Promise.reject(_error);
+    return Promise.resolve(audio.play()).catch((error) => {
+      console.warn('[sweeper] audio play failed:', error && error.name);
+    });
+  } catch (error) {
+    console.warn('[sweeper] audio play failed:', error && error.name);
+    return Promise.resolve();
   }
 }
 
-export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
-  const onStateUpdate = typeof maybeGameOrCallback === 'function'
-    ? maybeGameOrCallback
-    : typeof maybeOnStateUpdate === 'function'
-      ? maybeOnStateUpdate
-      : () => {};
+export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = () => {} } = {}) {
+  let disposed = false;
 
   const context = canvas.getContext('2d');
   if (!context) {
-    return () => {};
+    onStateUpdate({
+      score: 0,
+      level: 1,
+      gameState: GAME_STATES.ERROR,
+      phase: 'playing',
+      error: 'Unable to initialize game canvas'
+    });
+    return {
+      restart() {
+        if (disposed) {
+          return;
+        }
+      },
+      dispose() {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+      }
+    };
   }
 
   const player = { gridX: 1, gridY: 1 };
@@ -252,7 +322,8 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   const audio = {
     bgm: null,
     collect: null,
-    caught: null
+    caught: null,
+    levelup: null
   };
 
   const fallbackTextures = {
@@ -263,38 +334,121 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     entity: createFallbackTexture('E', '#ef4444')
   };
 
-  const overlayTexture = createFallbackTexture('', '#000000');
-
   let levelMatrix = buildLevelMatrix();
-  let gameState = GAME_STATES.PLAYING;
+  let gameState = GAME_STATES.LOADING;
   let score = 0;
+  let level = 1;
   let running = false;
-  let gameOverMessage = '';
   let animationFrameId = 0;
-  let entityTimerId = 0;
+  let lastTimestamp = 0;
+  let ghostTimerMs = 0;
+  let levelBannerElapsedMs = LEVEL_BANNER_MS;
+  let levelBannerLevel = 0;
+  let errorMessage = '';
+  let startBgmOnGesture = null;
+  let lastEmittedState = null;
+  const pendingAssetLoads = new Set();
+  const audioAssets = new Set();
+  const managedAudioCleanups = new Set();
+
+  const trackPendingLoad = (cancel) => {
+    pendingAssetLoads.add(cancel);
+    return () => pendingAssetLoads.delete(cancel);
+  };
+
+  const cancelPendingAssetLoads = () => {
+    [...pendingAssetLoads].forEach((cancel) => cancel());
+  };
+
+  const clearBgmGestureListeners = () => {
+    if (!startBgmOnGesture) {
+      return;
+    }
+    window.removeEventListener('pointerdown', startBgmOnGesture);
+    window.removeEventListener('keydown', startBgmOnGesture);
+    startBgmOnGesture = null;
+  };
+
+  const playBgm = () => {
+    return playManagedAudio(audio.bgm, { loop: true, volume: 0.45 });
+  };
 
   const tileSize = () => canvas.width / GRID_COLS;
 
   const notifyState = () => {
-    onStateUpdate({ score, gameState });
+    const nextState = {
+      score,
+      level,
+      gameState,
+      phase: gameState === GAME_STATES.GAME_OVER ? 'over' : 'playing',
+      ...(gameState === GAME_STATES.ERROR ? { error: errorMessage } : {})
+    };
+    if (
+      lastEmittedState &&
+      lastEmittedState.score === nextState.score &&
+      lastEmittedState.level === nextState.level &&
+      lastEmittedState.gameState === nextState.gameState &&
+      lastEmittedState.error === nextState.error
+    ) {
+      return;
+    }
+    lastEmittedState = nextState;
+    onStateUpdate(nextState);
   };
 
   const resizeCanvas = () => {
+    if (disposed) {
+      return;
+    }
     const ratio = window.devicePixelRatio || 1;
     const width = canvas.clientWidth || canvas.getBoundingClientRect().width || 800;
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round((canvas.width / GRID_COLS) * GRID_ROWS);
   };
 
-  const resetGame = () => {
+  const placeLevelContents = (initialRound = false) => {
     levelMatrix = buildLevelMatrix();
+    let reachable = reachableTiles(levelMatrix, TILE_VALUES.WALL, player.gridX, player.gridY);
+    if (!initialRound) {
+      const spawn = pickGhostSpawn(levelMatrix, {
+        wallValue: TILE_VALUES.WALL,
+        reachable,
+        player: { x: player.gridX, y: player.gridY }
+      });
+      entity.gridX = spawn.x;
+      entity.gridY = spawn.y;
+    }
+
+    reachable = reachableTiles(levelMatrix, TILE_VALUES.WALL, player.gridX, player.gridY);
+    const forbidden = new Set([
+      `${player.gridX},${player.gridY}`,
+      `${entity.gridX},${entity.gridY}`
+    ]);
+    pickOrbTiles(levelMatrix, {
+      floorValue: TILE_VALUES.FLOOR,
+      reachable,
+      forbidden,
+      count: ORBS_PER_LEVEL
+    }).forEach(({ x, y }) => {
+      levelMatrix[y][x] = TILE_VALUES.NODE;
+    });
+  };
+
+  const resetGame = () => {
     player.gridX = 1;
     player.gridY = 1;
     entity.gridX = 18;
     entity.gridY = 13;
     score = 0;
+    level = 1;
     gameState = GAME_STATES.PLAYING;
-    gameOverMessage = '';
+    errorMessage = '';
+    ghostTimerMs = 0;
+    lastTimestamp = 0;
+    levelBannerElapsedMs = LEVEL_BANNER_MS;
+    levelBannerLevel = 0;
+    running = false;
+    placeLevelContents(true);
     notifyState();
   };
 
@@ -323,36 +477,40 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     drawTexture(context, textures.entity, fallbackTextures.entity, entity.gridX * size, entity.gridY * size, size);
     drawTexture(context, textures.player, fallbackTextures.player, player.gridX * size, player.gridY * size, size);
 
-    if (gameState === GAME_STATES.WIN || gameState === GAME_STATES.GAME_OVER) {
-      context.drawImage(overlayTexture, 0, 0, width, height);
+    if (levelBannerElapsedMs < LEVEL_BANNER_MS) {
+      context.fillStyle = 'rgba(0, 0, 0, 0.5)';
+      context.fillRect(0, 0, width, height);
       context.save();
       context.fillStyle = '#f8fafc';
       context.textAlign = 'center';
       context.textBaseline = 'middle';
       context.font = '700 32px Inter, system-ui, sans-serif';
-      context.fillText(gameOverMessage, width / 2, height / 2);
+      context.fillText(`LEVEL ${levelBannerLevel}`, width / 2, height / 2);
       context.restore();
     }
+
   };
 
-  const endGame = (nextState, sound) => {
-    if (gameState !== GAME_STATES.PLAYING) {
+  const endGame = () => {
+    if (disposed || gameState !== GAME_STATES.PLAYING) {
       return;
     }
 
-    gameState = nextState;
-    gameOverMessage = nextState === GAME_STATES.WIN
-      ? 'YOU WIN! Press ENTER to Restart'
-      : 'CAUGHT! Press ENTER to Restart';
+    gameState = GAME_STATES.GAME_OVER;
     running = false;
-    window.clearInterval(entityTimerId);
-    playAudio(sound);
+    window.cancelAnimationFrame(animationFrameId);
+    animationFrameId = 0;
+    lastTimestamp = 0;
+    audio.bgm?.pause();
+    clearBgmGestureListeners();
+    playAudio(audio.caught);
     notifyState();
+    onGameOver(score);
     draw();
   };
 
   function moveEntity() {
-    if (!running || gameState !== GAME_STATES.PLAYING) {
+    if (disposed || !running || gameState !== GAME_STATES.PLAYING) {
       return;
     }
 
@@ -361,25 +519,49 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     entity.gridY = nextStep.y;
 
     if (entity.gridX === player.gridX && entity.gridY === player.gridY) {
-      endGame(GAME_STATES.GAME_OVER, audio.caught);
+      endGame();
     }
   }
 
   const startMotion = () => {
+    if (disposed) {
+      return;
+    }
     running = true;
-    window.clearInterval(entityTimerId);
-    entityTimerId = window.setInterval(moveEntity, ENTITY_MOVE_MS);
+    lastTimestamp = 0;
     window.cancelAnimationFrame(animationFrameId);
     animationFrameId = window.requestAnimationFrame(loop);
   };
 
   const restartGame = () => {
+    if (disposed) {
+      return;
+    }
+    clearBgmGestureListeners();
     resetGame();
     startMotion();
+    playBgm().catch((error) => {
+      console.warn('[sweeper] bgm play failed:', error && error.name);
+    });
+  };
+
+  const completeLevel = () => {
+    const clearedLevel = level;
+    score += levelBonus(level);
+    level += 1;
+    levelBannerLevel = clearedLevel;
+    levelBannerElapsedMs = 0;
+    ghostTimerMs = 0;
+    placeLevelContents(false);
+    playAudio(audio.levelup || audio.collect);
+    notifyState();
   };
 
   const handleKeyDown = (event) => {
-    if (gameState === GAME_STATES.WIN || gameState === GAME_STATES.GAME_OVER) {
+    if (disposed) {
+      return;
+    }
+    if (gameState === GAME_STATES.GAME_OVER) {
       if (event.key === 'Enter' || event.code === 'Enter') {
         restartGame();
         event.preventDefault();
@@ -409,42 +591,81 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     player.gridX = targetX;
     player.gridY = targetY;
 
+    if (player.gridX === entity.gridX && player.gridY === entity.gridY) {
+      event.preventDefault();
+      endGame();
+      return;
+    }
+
     if (levelMatrix[targetY][targetX] === TILE_VALUES.NODE) {
       levelMatrix[targetY][targetX] = TILE_VALUES.FLOOR;
       score += 100;
-      playAudio(audio.collect);
-      notifyState();
+      if (countOrbs(levelMatrix) === 0) {
+        completeLevel();
+      } else {
+        playAudio(audio.collect);
+        notifyState();
+      }
     }
 
     event.preventDefault();
   };
 
-  const loop = () => {
+  const loop = (timestamp) => {
+    if (disposed) {
+      return;
+    }
     if (gameState !== GAME_STATES.PLAYING) {
       draw();
       return;
     }
 
-    if (countNodes(levelMatrix) === 0) {
-      endGame(GAME_STATES.WIN, audio.caught);
-      return;
+    const deltaTime = lastTimestamp ? Math.min((timestamp - lastTimestamp) / 1000, 0.05) : 0;
+    lastTimestamp = timestamp;
+
+    if (levelBannerElapsedMs < LEVEL_BANNER_MS) {
+      levelBannerElapsedMs = Math.min(LEVEL_BANNER_MS, levelBannerElapsedMs + deltaTime * 1000);
+    } else {
+      ghostTimerMs += deltaTime * 1000;
+      const interval = getGhostIntervalMs(level);
+      while (ghostTimerMs >= interval && running && gameState === GAME_STATES.PLAYING) {
+        ghostTimerMs -= interval;
+        moveEntity();
+      }
     }
 
     draw();
-    animationFrameId = window.requestAnimationFrame(loop);
+    if (running && gameState === GAME_STATES.PLAYING) {
+      animationFrameId = window.requestAnimationFrame(loop);
+    }
   };
 
   const loadAllAssets = async () => {
-    const [wall, floor, playerImage, node, entityImage, bgm, collect, caught] = await Promise.all([
-      loadImageAsset(ASSET_PATHS.wall),
-      loadImageAsset(ASSET_PATHS.floor),
-      loadImageAsset(ASSET_PATHS.player),
-      loadImageAsset(ASSET_PATHS.node),
-      loadImageAsset(ASSET_PATHS.entity),
-      loadAudioAsset(AUDIO_PATHS.bgm),
-      loadAudioAsset(AUDIO_PATHS.collect),
-      loadAudioAsset(AUDIO_PATHS.caught)
+    const levelupPromise = loadAudioAsset(
+      AUDIO_PATHS.levelup,
+      trackPendingLoad,
+      (asset) => audioAssets.add(asset)
+    ).catch((error) => {
+      if (!disposed && error.message !== 'Asset loading cancelled') {
+        console.warn('[sweeper] optional level-up audio failed:', error && error.name);
+      }
+      return null;
+    });
+    const [wall, floor, playerImage, node, entityImage, bgm, collect, caught, levelup] = await Promise.all([
+      loadImageAsset(ASSET_PATHS.wall, trackPendingLoad),
+      loadImageAsset(ASSET_PATHS.floor, trackPendingLoad),
+      loadImageAsset(ASSET_PATHS.player, trackPendingLoad),
+      loadImageAsset(ASSET_PATHS.node, trackPendingLoad),
+      loadImageAsset(ASSET_PATHS.entity, trackPendingLoad),
+      loadAudioAsset(AUDIO_PATHS.bgm, trackPendingLoad, (asset) => audioAssets.add(asset)),
+      loadAudioAsset(AUDIO_PATHS.collect, trackPendingLoad, (asset) => audioAssets.add(asset)),
+      loadAudioAsset(AUDIO_PATHS.caught, trackPendingLoad, (asset) => audioAssets.add(asset)),
+      levelupPromise
     ]);
+
+    if (disposed) {
+      return;
+    }
 
     textures.wall = wall;
     textures.floor = floor;
@@ -454,50 +675,112 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     audio.bgm = bgm;
     audio.collect = collect;
     audio.caught = caught;
+    audio.levelup = levelup;
+    managedAudioCleanups.add(registerManagedAudio(audio.bgm));
   };
 
   const start = async () => {
+    notifyState();
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
-    window.addEventListener('keydown', handleKeyDown, true);
 
     try {
       stopAllManagedAudio();
       await loadAllAssets();
+      if (disposed) {
+        return;
+      }
+
+      resetGame();
+      window.addEventListener('keydown', handleKeyDown);
+
       if (audio.bgm) {
         try {
-          await playManagedAudio(audio.bgm, { loop: true, volume: 0.45 });
-        } catch (err) {
-          console.warn('Autoplay blocked, waiting for user gesture to start BGM');
-          const startBgmOnGesture = () => {
-            playManagedAudio(audio.bgm, { loop: true, volume: 0.45 }).catch(() => {});
-            window.removeEventListener('pointerdown', startBgmOnGesture);
-            window.removeEventListener('keydown', startBgmOnGesture);
+          await playBgm();
+          if (disposed) {
+            return;
+          }
+        } catch (error) {
+          if (disposed) {
+            return;
+          }
+          console.warn('[sweeper] autoplay blocked; waiting for a user gesture:', error && error.name);
+          startBgmOnGesture = () => {
+            if (disposed) {
+              return;
+            }
+            clearBgmGestureListeners();
+            playBgm().catch((playError) => {
+              console.warn('[sweeper] bgm play failed:', playError && playError.name);
+            });
           };
           window.addEventListener('pointerdown', startBgmOnGesture, { once: true });
           window.addEventListener('keydown', startBgmOnGesture, { once: true });
         }
       }
-      notifyState();
+      if (disposed) {
+        return;
+      }
       startMotion();
     } catch (error) {
-      console.error(error);
+      if (disposed) {
+        return;
+      }
+      cancelPendingAssetLoads();
+      console.error('Failed to load game assets');
+      running = false;
+      gameState = GAME_STATES.ERROR;
+      errorMessage = 'Failed to load game assets';
+      notifyState();
     }
   };
 
   start();
 
-  return () => {
-    running = false;
-    window.cancelAnimationFrame(animationFrameId);
-    window.clearInterval(entityTimerId);
-    window.removeEventListener('resize', resizeCanvas);
-    window.removeEventListener('keydown', handleKeyDown, true);
-    stopAllManagedAudio();
-
-    if (audio.bgm) {
-      audio.bgm.pause();
-      audio.bgm.currentTime = 0;
+  return {
+    restart() {
+      if (disposed) {
+        return;
+      }
+      restartGame();
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      running = false;
+      window.cancelAnimationFrame(animationFrameId);
+      animationFrameId = 0;
+      window.removeEventListener('resize', resizeCanvas);
+      window.removeEventListener('keydown', handleKeyDown);
+      clearBgmGestureListeners();
+      cancelPendingAssetLoads();
+      stopAllManagedAudio();
+      audioAssets.forEach((asset) => {
+        try {
+          asset.pause();
+          asset.currentTime = 0;
+          asset.removeAttribute('src');
+          asset.load();
+        } catch (_error) {
+          // Ignore media shutdown errors during disposal.
+        }
+      });
+      managedAudioCleanups.forEach((unregister) => unregister());
+      managedAudioCleanups.clear();
+      audioAssets.clear();
+      pendingAssetLoads.clear();
+      audio.bgm = null;
+      audio.collect = null;
+      audio.caught = null;
+      audio.levelup = null;
+      Object.keys(textures).forEach((key) => {
+        textures[key] = null;
+      });
+      Object.keys(fallbackTextures).forEach((key) => {
+        fallbackTextures[key] = null;
+      });
     }
   };
 }

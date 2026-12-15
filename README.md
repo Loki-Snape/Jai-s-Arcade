@@ -1,117 +1,143 @@
 # Jai's Arcade
 
-Jai's Arcade is a React + Vite arcade frontend backed by an Express + PostgreSQL API. It is named after my younger brother Jai. The project is structured around a central lobby that launches a growing roster of canvas games, each with its own engine, asset set, and score/state flow.
+A small arcade of canvas games.
 
-## What This Project Includes
+Jai's Arcade is a public site of 20 canvas games, made as a gift for my younger brother Jai and built by Mridul Jha.
 
-- A neon-styled lobby that loads the full arcade roster from the API.
-- A shared game shell for most titles and custom cabinet layouts for selected games.
-- Canvas-based engines for multiple arcade modes with keyboard input, scoring, collision handling, and restart flow.
-- Background music and sound effects for the lobby and selected games.
-- A backend score API and game metadata source that keep the frontend roster consistent.
+## Game status
 
-## Project Structure
+| ID | Title | Status |
+| --- | --- | --- |
+| `game1-felix` | Wreck-It Ralph / Fix-It Felix | Ready |
+| `game2-sweeper` | Spectral Sweeper | Ready |
+| `game3-minotaur` | Labyrinth of the Minotaur | Ready |
+| `game4-frequency-tuner` | Frequency Tuner | Ready |
+| `game5-astro-miner` | Astro-Miner | Coming soon |
+| `game6-evp-catcher` | EVP Catcher | Coming soon |
+| `game7-block-builder` | Block Builder's Quest | Coming soon |
+| `game8-crypto-hacker` | Crypto-Hacker | Coming soon |
+| `game9-yokai-tower` | Yokai Tower | Coming soon |
+| `game10-neon-drift` | Neon Drift | Coming soon |
+| `game11-phantom-defense` | Phantom Defense | Coming soon |
+| `game12-relic-hunter` | Relic Hunter | Coming soon |
+| `game13-glitch-runner` | Glitch Runner | Coming soon |
+| `game14-galactic-delivery` | Galactic Delivery | Coming soon |
+| `game15-poltergeist-ping` | Poltergeist Ping | Coming soon |
+| `game16-chrono-sniper` | Chrono-Sniper | Coming soon |
+| `game17-slime-survivor` | Slime Survivor | Coming soon |
+| `game18-mythic-descent` | Mythic Descent | Coming soon |
+| `game19-shadow-jumper` | Shadow Jumper | Coming soon |
+| `game20-alchemists-cauldron` | Alchemist's Cauldron | Coming soon |
 
-- `client/` contains the React frontend, lobby, wrappers, game pages, shared UI, and canvas engines.
-- `server/` contains the API routes, auth flow, score handling, and database access.
-- `client/src/data/games.js` is the single source of truth for the full 20-game roster.
-- `client/public/assets/` stores game sprites, audio, thumbnails, and other static media.
+## Features
 
-## Lobby
+- Four playable canvas games.
+- Accounts with username or email login and JWT authentication.
+- Per-game top-10 leaderboards. Felix has separate Fix It and Wreck It boards.
+- A Leaderboard page with "Your scores", including best score and best rank.
+- Responsive game lobby and a lobby music toggle.
 
-The lobby is the main entry point for the arcade.
+## Tech stack
 
-- It loads the current game roster from `/api/games` and renders each game card from the shared metadata source.
-- It uses a full-screen arcade presentation with a dark, atmospheric background and neon-style UI.
-- It includes lobby background music with a toggle button in the top-right corner.
-- The lobby music is managed with a browser-safe `Audio` ref and pauses on route changes so game music can take over cleanly.
-- The navbar links back to the lobby and auth page, matching the rest of the arcade shell.
+- React 18, Vite, and React Router
+- Express and `pg`
+- JWT authentication
+- Supabase Postgres, using a session pooler connection string
+- Planned deployment: Vercel for the client and Render for the server
 
-## Arcade Pages And Engines
+## Getting started
 
-The arcade now includes 20 games. Each card links to its own route, and each engine handles its own gameplay loop and assets.
+### Prerequisites
 
-### Game List
+- Node.js and npm
+- Git
+- A Supabase Postgres database and its session pooler connection string
 
-- `Wreck-It Ralph / Fix-It Felix` - Choose Ralph or Felix and climb the building while dodging hazards.
-- `Spectral Sweeper` - Collect residual energy while avoiding shadow entities.
-- `Labyrinth of the Minotaur` - Guide a growing thread of light through a cursed maze.
-- `Frequency Tuner` - Time your taps to lock a spirit signal.
-- `Astro-Miner` - Defend a drilling rig from debris and alien parasites.
-- `EVP Catcher` - Cross a poltergeist-infested room and place recorders.
-- `Block Builder's Quest` - Arrange falling blocks to build a bridge over lava.
-- `Crypto-Hacker` - Break through a firewall and retrieve hidden files.
-- `Yokai Tower` - Drop swinging talismans to build a seal tower.
-- `Neon Drift` - Dodge traffic and keep your hover-car cooled.
-- `Phantom Defense` - Place defenses to stop entities reaching the core.
-- `Relic Hunter` - Dig through terrain and drop boulders on monsters.
-- `Glitch Runner` - Run, jump, and slide to outrun deletion.
-- `Galactic Delivery` - Land a fragile cargo ship with precision.
-- `Poltergeist Ping` - Bounce the orb while gravity shifts unpredictably.
-- `Chrono-Sniper` - Click timeline anomalies before they vanish.
-- `Slime Survivor` - Auto-fire at expanding hordes and upgrade through gems.
-- `Mythic Descent` - Jump upward through runes and avoid falling back down.
-- `Shadow Jumper` - Leap across disappearing platforms to gather light.
-- `Alchemist's Cauldron` - Aim potion shots and match colors to clear the screen.
+Supabase's direct database host can be IPv6-only. Use the session pooler connection string for local development and deployment.
 
-### Current Gameplay Notes
+### Clone and install
 
-- `Wreck-It Ralph / Fix-It Felix` uses a custom cabinet wrapper with visible score, lives, and tick state. It includes bgm plus effect sounds for moving, fixing, smashing, and collision feedback.
-- `Spectral Sweeper` uses a custom canvas engine with asset loading, timed enemy movement, collectible nodes, and win/game-over overlays.
-- `Labyrinth of the Minotaur` uses a snake-like thread engine with grid collision, artifact pickup, and a React score/state callback.
-- The remaining games are registered through the shared metadata and are rendered through the common game shell unless they need a custom cabinet.
-
-## Shared UI Patterns
-
-- The arcade uses a consistent retro visual language across pages, with glowing panels, beveled cabinets, and dark gradient backgrounds.
-- Game wrappers mount a canvas into a React page and pass state back up through callbacks where needed.
-- Audio is managed per page so the lobby, Felix, Sweeper, and Minotaur can each own their own playback lifecycle.
-
-## Backend
-
-- The backend exposes the game roster and score endpoints used by the lobby and game pages.
-- Score submission is handled through the API and tied to the game identifier coming from the frontend metadata.
-- The project uses PostgreSQL for persistent data.
-
-## Local Setup
-
-1. Install dependencies in both app folders.
-2. Configure environment variables for the server and client.
-3. Start the backend and frontend development servers.
-
-Example commands:
-
-```bash
-cd server
-npm install
-npm run dev
-```
-
-```bash
+```sh
+git clone https://github.com/Loki-Snape/Jai-s-Arcade.git
+cd Jai-s-Arcade
 cd client
 npm install
+cp .env.example .env
+cd ../server
+npm install
+cp .env.example .env
+```
+
+In `client/.env`, set `VITE_API_BASE_URL`. In `server/.env`, set `DATABASE_URL` and `JWT_SECRET`. The server example also lists `JWT_EXPIRES_IN`, `PORT`, and `DB_SSL`.
+
+### Initialize the database
+
+Run these commands from `server/`, in this order:
+
+```sh
+npm run db:init
+npm run db:migrate
+npm run db:migrate:002
+npm run db:migrate:003
+npm run db:seed
+```
+
+The `db:migrate` script replaces the games and scores tables, so it deletes their existing data. Do not rerun it if you need to keep those records.
+
+### Start the apps
+
+In one terminal, from `server/`:
+
+```sh
 npm run dev
 ```
 
-## Asset Conventions
+In another terminal, from `client/`:
 
-- Game art and audio are stored under `client/public/assets/`.
-- Game-specific assets follow the folder naming pattern used by the game ID.
-- Canvas engines use absolute asset paths so they work correctly in local development and production builds.
+```sh
+npm run dev
+```
 
-## Build Notes
+The local client is at `http://localhost:5173`; the API is at `http://localhost:5000`.
 
-- The client has been validated with a production build after the current round of game and lobby updates.
-- Game shells that manage their own audio should stop playback on unmount so route changes do not leave background music running.
+## Project structure
 
-## Current Status
+```text
+client/
+  src/
+    api/                 API clients
+    components/          Shared interface components
+    data/games.js        The 20-game catalog and readiness status
+    games/               Game pages, engines, and rules
+    hooks/               Shared React hooks
+    pages/               Lobby, account, and leaderboard pages
+server/
+  config/                Database configuration
+  controllers/           API handlers
+  data/                  Game data
+  migrations/            Database migrations
+  routes/                API routes
+  scripts/               Database and maintenance scripts
+  schema.sql             Fresh database schema
+```
 
-- The lobby is live and includes a music toggle.
-- Felix, Spectral Sweeper, and Labyrinth of the Minotaur have custom engine work beyond the shared wrapper.
-- The full 20-game roster is centralized and visible from the lobby.
+## Game engine contract
 
-## Next Steps
+Game engines expose `createEngine(canvas, { onStateUpdate, onGameOver })` and return `{ restart, dispose }`. Where a game has a `rules.js`, it contains pure game logic separate from rendering and browser APIs. `ArcadeCabinet` provides the shared cabinet layout, and `EndOverlay` renders the shared menu and end-of-run interface. The `useScoreSubmit` hook submits completed scores for authenticated users.
 
-- Add or refine the remaining game engines as needed.
-- Expand score tables, leaderboards, or per-game instructions if you want each game page to explain its controls.
-- Keep game metadata in `client/src/data/games.js` synchronized with the lobby cards and route structure.
+## Roadmap
+
+- Phase 1: games 1–4 (current playable set).
+- Phase 2: games 5–8.
+- Phase 3: games 9–12.
+- Phase 4: games 13–16.
+- Phase 5: games 17–20.
+- Planned fix rounds: email verification, deployment hardening, Felix art replacement, touch controls, global mute and volume controls, and accessibility improvements.
+
+## Third-party content notice
+
+Game 1 (Wreck-It Ralph / Fix-It Felix) uses characters, names, and sprites that belong to their respective owners (Disney). These materials are not covered by this project's licence; they are used temporarily and are planned to be replaced with original artwork and a generic name. Jai's Arcade is not affiliated with or endorsed by Disney. Any other third-party assets are also excluded from the licence unless stated otherwise.
+
+## Licence
+
+The MIT licence applies to the source code only. Assets, music, and artwork are excluded. See [LICENSE](./LICENSE).

@@ -1,46 +1,83 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { game, createEngine } from './engine';
+import { createEngine, game } from './engine';
+import { useGameEngine } from '../../hooks/useGameEngine';
+import { useScoreSubmit } from '../../hooks/useScoreSubmit.js';
+import ArcadeCabinet from '../../components/ArcadeCabinet';
+import EndOverlay from '../../components/EndOverlay.jsx';
 
 export default function Game() {
-  const canvasRef = useRef(null);
   const navigate = useNavigate();
-  const [score, setScore] = useState(0);
+  const {
+    status: scoreSubmitStatus,
+    message: scoreSubmitMessage,
+    submitScore,
+    reset: resetScoreSubmit
+  } = useScoreSubmit(game.id);
+  const [phase, setPhase] = useState('playing');
+  const [finalScore, setFinalScore] = useState(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const submittedThisRound = useRef(false);
+
+  const handleGameOver = useCallback((score) => {
+    if (submittedThisRound.current) {
+      return;
+    }
+    submittedThisRound.current = true;
+    setFinalScore(score);
+    setPhase('over');
+    void submitScore(score);
+  }, [submitScore]);
+
+  const { canvasRef, status, restart } = useGameEngine(createEngine, { onGameOver: handleGameOver });
 
   useEffect(() => {
-    if (!canvasRef.current) {
-      return undefined;
+    if (status.phase === 'playing') {
+      setPhase('playing');
+    } else if (status.phase === 'over') {
+      setPhase('over');
     }
+  }, [status.phase]);
 
-    const cleanup = createEngine(canvasRef.current, game, ({ score: nextScore }) => {
-      setScore(nextScore);
-    });
+  useEffect(() => {
+    if (scoreSubmitStatus === 'saved') {
+      setRefreshKey((key) => key + 1);
+    }
+  }, [scoreSubmitStatus]);
 
-    return typeof cleanup === 'function' ? cleanup : undefined;
-  }, []);
+  const restartRound = useCallback(() => {
+    submittedThisRound.current = false;
+    setFinalScore(null);
+    setPhase('playing');
+    resetScoreSubmit();
+    restart();
+  }, [resetScoreSubmit, restart]);
+
+  const scoreboardText = status.gameState === 'ERROR'
+    ? `SPECTRAL SWEEPER | ${status.error}`
+    : `SPECTRAL SWEEPER | LEVEL ${status.level ?? 1} | SCORE: ${status.score ?? 0}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
+  const overlay = phase === 'over' && finalScore !== null ? (
+    <EndOverlay
+      mode="over"
+      title="Game over"
+      score={finalScore}
+      scoreSubmit={{ status: scoreSubmitStatus, message: scoreSubmitMessage, submitScore }}
+      gameId={game.id}
+      onPrimary={restartRound}
+      primaryLabel="Restart"
+      onBack={() => navigate('/')}
+      extra={{ refreshKey }}
+    />
+  ) : null;
 
   return (
-    <main className="sweeper-cabinet-page">
-      <button type="button" className="return-arcade-button" onClick={() => navigate('/')} aria-label="Return to Arcade">
-        Return to Arcade
-      </button>
-
-      <section className="sweeper-cabinet-shell" aria-label="Spectral Sweeper arcade cabinet">
-        <div className="sweeper-scoreboard">
-          SPECTRAL SWEEPER | SCORE: {score}
-        </div>
-
-        <div className="sweeper-bezel">
-          <canvas
-            id="gameCanvas"
-            ref={canvasRef}
-            width="800"
-            height="600"
-            className="game-canvas sweeper-canvas"
-            aria-label="Spectral Sweeper"
-          />
-        </div>
-      </section>
-    </main>
+    <ArcadeCabinet
+      theme="cyan"
+      title={game.title || 'Spectral Sweeper'}
+      scoreboard={scoreboardText}
+      canvasRef={canvasRef}
+      canvasProps={{ id: 'gameCanvas' }}
+      overlay={overlay}
+    />
   );
 }

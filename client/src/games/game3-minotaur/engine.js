@@ -1,27 +1,33 @@
 import { findGame } from '../../data/games';
+import { playManagedAudio, registerManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
+import {
+  BANNER_MS,
+  countMovableTiles,
+  createLevelMatrix,
+  enqueueDirection,
+  evaluateProgress,
+  FINAL_BONUS,
+  getLevelTargets,
+  getWinLength,
+  GRID_COLS,
+  GRID_ROWS,
+  parseTargetsParam,
+  pointsForLevel,
+  scoreForArtifacts,
+  stepSnake,
+  TILE_VALUES
+} from './rules.js';
 
 export const game = findGame('game3-minotaur');
 
-const bgm = new Audio('/assets/game03_minotaur/audio/bgm_myth.wav');
-const pickupSfx = new Audio('/assets/game03_minotaur/audio/pickup.wav');
-const crashSfx = new Audio('/assets/game03_minotaur/audio/crash.wav');
-
-bgm.loop = true;
-
-const GRID_COLS = 20;
-const GRID_ROWS = 15;
 const FRAME_MS = 150;
-const WIN_SCORE = 8;
-
-const TILE_VALUES = {
-  floor: 0,
-  wall: 1
-};
 
 const GAME_STATES = {
+  loading: 'LOADING',
   playing: 'PLAYING',
   win: 'WIN',
-  gameOver: 'GAME_OVER'
+  gameOver: 'GAME_OVER',
+  error: 'ERROR'
 };
 
 const ASSET_PATHS = {
@@ -32,50 +38,109 @@ const ASSET_PATHS = {
   artifact: '/assets/game03_minotaur/sprites/artifact.png'
 };
 
-function makeGrid(rows, cols, fillValue) {
-  return Array.from({ length: rows }, () => Array.from({ length: cols }, () => fillValue));
-}
+const AUDIO_PATHS = {
+  bgm: '/assets/game03_minotaur/audio/bgm_myth.wav',
+  pickup: '/assets/game03_minotaur/audio/pickup.wav',
+  crash: '/assets/game03_minotaur/audio/crash.wav',
+  levelup: '/assets/game03_minotaur/audio/levelup.wav'
+};
 
-function loadImage(src) {
+function loadImage(src, trackPendingLoad) {
   return new Promise((resolve, reject) => {
     const image = new Image();
-    image.onload = () => resolve(image);
+    let settled = false;
+    let unregister = () => {};
+    const cleanup = () => {
+      image.onload = null;
+      image.onerror = null;
+    };
+    const cancel = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      image.removeAttribute('src');
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
+    unregister = trackPendingLoad(cancel);
+
+    image.onload = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      resolve(image);
+    };
     image.onerror = () => {
-      console.error('Failed to load:', src);
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
       reject(new Error(`Failed to load image: ${src}`));
     };
     image.src = src;
   });
 }
 
-function createLevelMatrix() {
-  const levelMatrix = makeGrid(GRID_ROWS, GRID_COLS, TILE_VALUES.floor);
+function loadAudioAsset(audio, src, trackPendingLoad) {
+  return new Promise((resolve, reject) => {
+    audio.preload = 'auto';
+    let settled = false;
+    let unregister = () => {};
 
-  for (let row = 0; row < GRID_ROWS; row += 1) {
-    for (let column = 0; column < GRID_COLS; column += 1) {
-      if (row === 0 || column === 0 || row === GRID_ROWS - 1 || column === GRID_COLS - 1) {
-        levelMatrix[row][column] = TILE_VALUES.wall;
+    const cleanup = () => {
+      audio.removeEventListener('canplaythrough', onReady);
+      audio.removeEventListener('loadeddata', onReady);
+      audio.removeEventListener('error', onError);
+    };
+    const cancel = () => {
+      if (settled) {
+        return;
       }
-    }
-  }
+      settled = true;
+      cleanup();
+      try {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      } catch (_error) {
+        // Ignore media shutdown errors while cancelling an asset request.
+      }
+      unregister();
+      reject(new Error('Asset loading cancelled'));
+    };
+    const onReady = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      resolve(audio);
+    };
+    const onError = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      unregister();
+      reject(new Error(`Failed to load audio: ${src}`));
+    };
 
-  [
-    [3, 3], [3, 4], [3, 5], [3, 6],
-    [5, 10], [6, 10], [7, 10],
-    [8, 3], [8, 4], [8, 5], [8, 6], [8, 7],
-    [10, 13], [11, 13], [12, 13],
-    [4, 15], [5, 15], [6, 15]
-  ].forEach(([row, column]) => {
-    if (row > 0 && row < GRID_ROWS - 1 && column > 0 && column < GRID_COLS - 1) {
-      levelMatrix[row][column] = TILE_VALUES.wall;
-    }
+    unregister = trackPendingLoad(cancel);
+    audio.addEventListener('canplaythrough', onReady, { once: true });
+    audio.addEventListener('loadeddata', onReady, { once: true });
+    audio.addEventListener('error', onError, { once: true });
+    audio.src = src;
+    audio.load();
   });
-
-  return levelMatrix;
-}
-
-function isInsideGrid(x, y) {
-  return x >= 0 && x < GRID_COLS && y >= 0 && y < GRID_ROWS;
 }
 
 function getArtifactCells(levelMatrix, thread) {
@@ -102,6 +167,14 @@ function pickRandomArtifact(levelMatrix, thread) {
   return cells[Math.floor(Math.random() * cells.length)];
 }
 
+function getRuntimeLevelTargets(winLength) {
+  const defaultTargets = getLevelTargets(winLength);
+  if (!import.meta.env.DEV) {
+    return defaultTargets;
+  }
+  return parseTargetsParam(window.location.search, winLength) || defaultTargets;
+}
+
 function createFallbackTexture(label, fillStyle, textColor = '#ffffff') {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
@@ -126,17 +199,53 @@ function drawTile(context, image, fallback, x, y, size) {
   context.drawImage(image || fallback, x, y, size, size);
 }
 
-export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
-  const onStateUpdate = typeof maybeGameOrCallback === 'function'
-    ? maybeGameOrCallback
-    : typeof maybeOnStateUpdate === 'function'
-      ? maybeOnStateUpdate
-      : () => {};
+function getRuntimeWinLength(matrix) {
+  return getWinLength(countMovableTiles(matrix, TILE_VALUES.floor));
+}
 
+export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = () => {} } = {}) {
+  let disposed = false;
+
+  let levelMatrix = createLevelMatrix();
+  let winLength = getRuntimeWinLength(levelMatrix);
+  let levelTargets = getRuntimeLevelTargets(winLength);
   const context = canvas.getContext('2d');
   if (!context) {
-    return () => {};
+    onStateUpdate({
+      score: 0,
+      length: 1,
+      target: levelTargets[0],
+      level: 1,
+      levelCount: levelTargets.length,
+      gameState: GAME_STATES.error,
+      phase: 'playing',
+      error: 'Unable to initialize game canvas'
+    });
+    return {
+      restart() {
+        if (disposed) {
+          return;
+        }
+      },
+      dispose() {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+      }
+    };
   }
+
+  const audio = {
+    bgm: new Audio(),
+    pickup: new Audio(),
+    crash: new Audio(),
+    levelup: new Audio()
+  };
+  audio.bgm.loop = true;
+  Object.values(audio).forEach((sound) => {
+    sound.preload = 'auto';
+  });
 
   const textures = {
     floor: null,
@@ -154,31 +263,104 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
     artifact: createFallbackTexture('A', '#f59e0b', '#422006')
   };
 
-  let levelMatrix = createLevelMatrix();
   let thread = [{ x: 1, y: 1 }];
   let dx = 0;
   let dy = 0;
+  let directionQueue = [];
   let artifact = pickRandomArtifact(levelMatrix, thread);
+  let artifactsCollected = 0;
   let score = 0;
-  let gameState = GAME_STATES.playing;
+  let levelIndex = 0;
+  let bannerTicksLeft = 0;
+  let levelBannerLevel = 0;
+  let levelBannerPoints = 0;
+  let levelBannerNextTarget = 0;
+  let finalLevelPoints = 0;
+  let gameState = GAME_STATES.loading;
   let timerId = 0;
   let running = false;
+  let keydownListenerAdded = false;
+  let audioLoadWarningLogged = false;
+  let lastEmittedState = null;
+  const pendingAssetLoads = new Set();
+  const audioAssets = new Set(Object.values(audio));
+  const managedAudioCleanups = new Set();
+
+  const trackPendingLoad = (cancel) => {
+    pendingAssetLoads.add(cancel);
+    return () => pendingAssetLoads.delete(cancel);
+  };
+
+  const cancelPendingAssetLoads = () => {
+    [...pendingAssetLoads].forEach((cancel) => cancel());
+  };
+
+  const playAudio = (sound, { loop = false, volume = 1 } = {}) => {
+    if (disposed || !sound) {
+      return Promise.resolve();
+    }
+
+    managedAudioCleanups.add(registerManagedAudio(sound));
+    try {
+      return playManagedAudio(sound, { loop, volume }).catch(() => {});
+    } catch (_error) {
+      return Promise.resolve();
+    }
+  };
+
+  const stopBgm = () => {
+    if (!audio.bgm) {
+      return;
+    }
+    audio.bgm.pause();
+    audio.bgm.currentTime = 0;
+  };
 
   const tileSize = canvas.width / GRID_COLS;
 
   const emitStateUpdate = () => {
-    onStateUpdate({
+    const nextState = {
       score,
-      gameState
-    });
+      length: thread.length,
+      target: levelTargets[levelIndex],
+      level: levelIndex + 1,
+      levelCount: levelTargets.length,
+      gameState,
+      phase: gameState === GAME_STATES.win || gameState === GAME_STATES.gameOver ? 'over' : 'playing',
+      ...(gameState === GAME_STATES.error ? { error: 'Failed to load game assets' } : {})
+    };
+    if (
+      lastEmittedState &&
+      lastEmittedState.score === nextState.score &&
+      lastEmittedState.length === nextState.length &&
+      lastEmittedState.target === nextState.target &&
+      lastEmittedState.level === nextState.level &&
+      lastEmittedState.levelCount === nextState.levelCount &&
+      lastEmittedState.gameState === nextState.gameState &&
+      lastEmittedState.error === nextState.error
+    ) {
+      return;
+    }
+    lastEmittedState = nextState;
+    onStateUpdate(nextState);
   };
 
   const resetGame = () => {
     levelMatrix = createLevelMatrix();
+    winLength = getRuntimeWinLength(levelMatrix);
+    levelTargets = getRuntimeLevelTargets(winLength);
     thread = [{ x: 1, y: 1 }];
     dx = 0;
     dy = 0;
+    directionQueue = [];
+    artifactsCollected = 0;
     score = 0;
+    levelIndex = 0;
+    bannerTicksLeft = 0;
+    levelBannerLevel = 0;
+    levelBannerPoints = 0;
+    levelBannerNextTarget = 0;
+    finalLevelPoints = 0;
     artifact = pickRandomArtifact(levelMatrix, thread);
     gameState = GAME_STATES.playing;
     emitStateUpdate();
@@ -212,7 +394,7 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
       drawTile(context, image, fallback, segment.x * tileSize, segment.y * tileSize, tileSize);
     });
 
-    if (gameState === GAME_STATES.win || gameState === GAME_STATES.gameOver) {
+    if (gameState === GAME_STATES.playing && bannerTicksLeft > 0) {
       context.save();
       context.fillStyle = 'rgba(0, 0, 0, 0.72)';
       context.fillRect(0, 0, width, height);
@@ -220,35 +402,82 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
       context.textAlign = 'center';
       context.textBaseline = 'middle';
       context.font = '700 32px Inter, system-ui, sans-serif';
-      context.fillText(
-        gameState === GAME_STATES.win ? 'YOU WIN! Press ENTER to Restart' : 'GAME OVER! Press ENTER to Restart',
-        width / 2,
-        height / 2
-      );
+      context.fillText(`LEVEL ${levelBannerLevel} CLEARED!`, width / 2, height / 2 - 42);
+      context.fillText(`+${levelBannerPoints} POINTS`, width / 2, height / 2);
+      context.fillText(`NEXT TARGET: LENGTH ${levelBannerNextTarget}`, width / 2, height / 2 + 42);
       context.restore();
     }
+
   };
 
   const scheduleNextFrame = () => {
+    if (disposed) {
+      return;
+    }
     window.clearTimeout(timerId);
     timerId = window.setTimeout(loop, FRAME_MS);
   };
 
   const endGame = (nextState) => {
-    if (gameState !== GAME_STATES.playing) {
+    if (disposed || gameState !== GAME_STATES.playing) {
       return;
     }
 
     gameState = nextState;
     running = false;
     window.clearTimeout(timerId);
+    stopBgm();
     emitStateUpdate();
     draw();
+    onGameOver(score);
+  };
+
+  const winWithFinalBonus = () => {
+    levelIndex = levelTargets.length - 1;
+    finalLevelPoints = pointsForLevel(levelIndex);
+    score += finalLevelPoints + FINAL_BONUS;
+    bannerTicksLeft = 0;
+    endGame(GAME_STATES.win);
+  };
+
+  const clearCurrentLevel = () => {
+    const earnedPoints = pointsForLevel(levelIndex);
+    if (levelIndex === levelTargets.length - 1) {
+      finalLevelPoints = earnedPoints;
+      score += earnedPoints + FINAL_BONUS;
+      endGame(GAME_STATES.win);
+      return;
+    }
+
+    score += earnedPoints;
+    levelBannerLevel = levelIndex + 1;
+    levelBannerPoints = earnedPoints;
+    levelIndex += 1;
+    levelBannerNextTarget = levelTargets[levelIndex];
+    bannerTicksLeft = Math.ceil(BANNER_MS / FRAME_MS);
+    playAudio(audio.levelup || audio.pickup);
+    emitStateUpdate();
   };
 
   function loop() {
+    if (disposed) {
+      return;
+    }
     if (!running || gameState !== GAME_STATES.playing) {
       return;
+    }
+
+    if (bannerTicksLeft > 0) {
+      draw();
+      bannerTicksLeft -= 1;
+      scheduleNextFrame();
+      return;
+    }
+
+    if (directionQueue.length > 0) {
+      const nextDirection = directionQueue.shift();
+      dx = nextDirection.dx;
+      dy = nextDirection.dy;
     }
 
     if (dx === 0 && dy === 0) {
@@ -256,43 +485,44 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
       return;
     }
 
-    const newHead = { x: thread[0].x + dx, y: thread[0].y + dy };
+    const result = stepSnake(thread, { dx, dy }, {
+      matrix: levelMatrix,
+      wallValue: TILE_VALUES.wall,
+      cols: GRID_COLS,
+      rows: GRID_ROWS,
+      artifact
+    });
 
-    if (!isInsideGrid(newHead.x, newHead.y) || levelMatrix[newHead.y][newHead.x] === TILE_VALUES.wall) {
-      crashSfx.play();
-      bgm.pause();
+    if (result.status === 'wall' || result.status === 'self') {
+      playAudio(audio.crash);
       endGame(GAME_STATES.gameOver);
       return;
     }
 
-    const selfCollision = thread.some((segment) => segment.x === newHead.x && segment.y === newHead.y);
-    if (selfCollision) {
-      crashSfx.play();
-      bgm.pause();
-      endGame(GAME_STATES.gameOver);
-      return;
-    }
-
-    const collectedArtifact = artifact && newHead.x === artifact.x && newHead.y === artifact.y;
-
-    thread.unshift(newHead);
-
-    if (collectedArtifact) {
-      pickupSfx.currentTime = 0;
-      pickupSfx.play();
-      score += 1;
+    thread = result.thread;
+    if (result.status === 'collected') {
+      artifactsCollected += 1;
+      score = scoreForArtifacts(artifactsCollected);
       artifact = pickRandomArtifact(levelMatrix, thread);
       if (!artifact) {
-        endGame(GAME_STATES.win);
+        playAudio(audio.pickup);
+        winWithFinalBonus();
         return;
       }
 
-      if (score >= WIN_SCORE) {
-        endGame(GAME_STATES.win);
+      const progress = evaluateProgress(thread.length, levelTargets, levelIndex);
+      if (progress.cleared) {
+        if (progress.final) {
+          playAudio(audio.pickup);
+          clearCurrentLevel();
+          return;
+        }
+        clearCurrentLevel();
+        draw();
+        scheduleNextFrame();
         return;
       }
-    } else {
-      thread.pop();
+      playAudio(audio.pickup);
     }
 
     emitStateUpdate();
@@ -301,6 +531,9 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   }
 
   function restartGame() {
+    if (disposed) {
+      return;
+    }
     resetGame();
     running = true;
     draw();
@@ -308,6 +541,9 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
   }
 
   function handleKeyDown(event) {
+    if (disposed) {
+      return;
+    }
     if (gameState === GAME_STATES.win || gameState === GAME_STATES.gameOver) {
       if (event.key === 'Enter' || event.code === 'Enter') {
         restartGame();
@@ -327,58 +563,153 @@ export function createEngine(canvas, maybeGameOrCallback, maybeOnStateUpdate) {
       return;
     }
 
-    const isReverse = nextDirection.dx === -dx && nextDirection.dy === -dy && (dx !== 0 || dy !== 0);
-    if (isReverse) {
+    const wasIdle = dx === 0 && dy === 0 && directionQueue.length === 0;
+    const nextQueue = enqueueDirection(
+      directionQueue,
+      { dx, dy },
+      nextDirection,
+      2,
+      thread.length
+    );
+    if (nextQueue.length === directionQueue.length) {
+      if (directionQueue.length >= 2) {
+        event.preventDefault();
+      }
       return;
     }
+    directionQueue = nextQueue;
 
-    const wasIdle = dx === 0 && dy === 0;
-    dx = nextDirection.dx;
-    dy = nextDirection.dy;
-
-    if (wasIdle && bgm.paused) {
-      bgm.currentTime = 0;
-      bgm.play().catch(() => {});
+    if (wasIdle && audio.bgm?.paused) {
+      managedAudioCleanups.add(registerManagedAudio(audio.bgm));
+      playManagedAudio(audio.bgm, { loop: true }).catch((error) => {
+        console.warn('[minotaur] bgm play failed:', error && error.name);
+      });
     }
     event.preventDefault();
   }
 
+  const loadOptionalAudio = async (sound, src) => {
+    try {
+      const loadedSound = await loadAudioAsset(sound, src, trackPendingLoad);
+      if (disposed) {
+        return null;
+      }
+      return loadedSound;
+    } catch (error) {
+      if (disposed || error.message === 'Asset loading cancelled') {
+        return null;
+      }
+      if (!audioLoadWarningLogged) {
+        audioLoadWarningLogged = true;
+        console.warn('Failed to load game audio');
+      }
+      return null;
+    }
+  };
+
   const loadAssets = async () => {
-    const [floor, wall, head, body, artifactImage] = await Promise.all([
-      loadImage(ASSET_PATHS.floor),
-      loadImage(ASSET_PATHS.wall),
-      loadImage(ASSET_PATHS.head),
-      loadImage(ASSET_PATHS.body),
-      loadImage(ASSET_PATHS.artifact)
+    const [floor, wall, head, body, artifactImage, bgm, pickup, crash, levelup] = await Promise.all([
+      loadImage(ASSET_PATHS.floor, trackPendingLoad),
+      loadImage(ASSET_PATHS.wall, trackPendingLoad),
+      loadImage(ASSET_PATHS.head, trackPendingLoad),
+      loadImage(ASSET_PATHS.body, trackPendingLoad),
+      loadImage(ASSET_PATHS.artifact, trackPendingLoad),
+      loadOptionalAudio(audio.bgm, AUDIO_PATHS.bgm),
+      loadOptionalAudio(audio.pickup, AUDIO_PATHS.pickup),
+      loadOptionalAudio(audio.crash, AUDIO_PATHS.crash),
+      loadOptionalAudio(audio.levelup, AUDIO_PATHS.levelup)
     ]);
+
+    if (disposed) {
+      return;
+    }
 
     textures.floor = floor;
     textures.wall = wall;
     textures.head = head;
     textures.body = body;
     textures.artifact = artifactImage;
+    audio.bgm = bgm;
+    audio.pickup = pickup;
+    audio.crash = crash;
+    audio.levelup = levelup;
   };
 
   const start = async () => {
+    emitStateUpdate();
     window.clearTimeout(timerId);
-    window.addEventListener('keydown', handleKeyDown, true);
 
     try {
       await loadAssets();
+      if (disposed) {
+        return;
+      }
+
+      window.addEventListener('keydown', handleKeyDown);
+      keydownListenerAdded = true;
+      gameState = GAME_STATES.playing;
       running = true;
       emitStateUpdate();
       draw();
       scheduleNextFrame();
-    } catch (error) {
-      console.error('Failed to initialize Minotaur engine:', error);
+    } catch (_error) {
+      if (disposed) {
+        return;
+      }
+      cancelPendingAssetLoads();
+      console.error('Failed to load game assets');
+      gameState = GAME_STATES.error;
+      emitStateUpdate();
     }
   };
 
   start();
 
-  return () => {
-    running = false;
-    window.clearTimeout(timerId);
-    window.removeEventListener('keydown', handleKeyDown, true);
+  return {
+    restart() {
+      if (disposed) {
+        return;
+      }
+      restartGame();
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      running = false;
+      window.clearTimeout(timerId);
+      timerId = 0;
+      if (keydownListenerAdded) {
+        window.removeEventListener('keydown', handleKeyDown);
+        keydownListenerAdded = false;
+      }
+      cancelPendingAssetLoads();
+      stopAllManagedAudio();
+      audioAssets.forEach((sound) => {
+        try {
+          sound.pause();
+          sound.currentTime = 0;
+          sound.removeAttribute('src');
+          sound.load();
+        } catch (_error) {
+          // Ignore media shutdown errors during disposal.
+        }
+      });
+      managedAudioCleanups.forEach((unregister) => unregister());
+      managedAudioCleanups.clear();
+      audioAssets.clear();
+      pendingAssetLoads.clear();
+      Object.keys(textures).forEach((key) => {
+        textures[key] = null;
+      });
+      Object.keys(fallbackTextures).forEach((key) => {
+        fallbackTextures[key] = null;
+      });
+      audio.bgm = null;
+      audio.pickup = null;
+      audio.crash = null;
+      audio.levelup = null;
+    }
   };
 }

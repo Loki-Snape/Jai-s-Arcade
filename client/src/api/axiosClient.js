@@ -1,11 +1,12 @@
 import axios from 'axios';
+import { getToken } from '../utils/authStorage.js';
 
 const axiosClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL
+  baseURL: import.meta.env.VITE_API_BASE_URL || ''
 });
 
 axiosClient.interceptors.request.use((config) => {
-  const token = window.localStorage.getItem('token');
+  const token = getToken();
 
   if (token) {
     config.headers = config.headers || {};
