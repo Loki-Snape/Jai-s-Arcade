@@ -6,7 +6,7 @@ export default function Game() {
   const { canvasRef, status } = useGameEngine(createEngine);
   const scoreboardText = status.gameState === 'ERROR'
     ? `SPECTRAL SWEEPER | ${status.error}`
-    : `SPECTRAL SWEEPER | SCORE: ${status.score}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
+    : `SPECTRAL SWEEPER | LEVEL ${status.level ?? 1} | SCORE: ${status.score}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
 
   return (
     <ArcadeCabinet
