@@ -1,17 +1,21 @@
 import { findGame } from '../../data/games';
 import { playManagedAudio, registerManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
+import {
+  countMovableTiles,
+  createLevelMatrix,
+  enqueueDirection,
+  getWinLength,
+  GRID_COLS,
+  GRID_ROWS,
+  hasWon,
+  scoreForArtifacts,
+  stepSnake,
+  TILE_VALUES
+} from './rules.js';
 
 export const game = findGame('game3-minotaur');
 
-const GRID_COLS = 20;
-const GRID_ROWS = 15;
 const FRAME_MS = 150;
-const WIN_SCORE = 8;
-
-const TILE_VALUES = {
-  floor: 0,
-  wall: 1
-};
 
 const GAME_STATES = {
   loading: 'LOADING',
@@ -34,10 +38,6 @@ const AUDIO_PATHS = {
   pickup: '/assets/game03_minotaur/audio/pickup.wav',
   crash: '/assets/game03_minotaur/audio/crash.wav'
 };
-
-function makeGrid(rows, cols, fillValue) {
-  return Array.from({ length: rows }, () => Array.from({ length: cols }, () => fillValue));
-}
 
 function loadImage(src, trackPendingLoad) {
   return new Promise((resolve, reject) => {
@@ -137,36 +137,6 @@ function loadAudioAsset(audio, src, trackPendingLoad) {
   });
 }
 
-function createLevelMatrix() {
-  const levelMatrix = makeGrid(GRID_ROWS, GRID_COLS, TILE_VALUES.floor);
-
-  for (let row = 0; row < GRID_ROWS; row += 1) {
-    for (let column = 0; column < GRID_COLS; column += 1) {
-      if (row === 0 || column === 0 || row === GRID_ROWS - 1 || column === GRID_COLS - 1) {
-        levelMatrix[row][column] = TILE_VALUES.wall;
-      }
-    }
-  }
-
-  [
-    [3, 3], [3, 4], [3, 5], [3, 6],
-    [5, 10], [6, 10], [7, 10],
-    [8, 3], [8, 4], [8, 5], [8, 6], [8, 7],
-    [10, 13], [11, 13], [12, 13],
-    [4, 15], [5, 15], [6, 15]
-  ].forEach(([row, column]) => {
-    if (row > 0 && row < GRID_ROWS - 1 && column > 0 && column < GRID_COLS - 1) {
-      levelMatrix[row][column] = TILE_VALUES.wall;
-    }
-  });
-
-  return levelMatrix;
-}
-
-function isInsideGrid(x, y) {
-  return x >= 0 && x < GRID_COLS && y >= 0 && y < GRID_ROWS;
-}
-
 function getArtifactCells(levelMatrix, thread) {
   const blocked = new Set(thread.map((part) => `${part.x},${part.y}`));
   const cells = [];
@@ -215,12 +185,36 @@ function drawTile(context, image, fallback, x, y, size) {
   context.drawImage(image || fallback, x, y, size, size);
 }
 
+function getRuntimeWinLength(matrix) {
+  const computedWinLength = getWinLength(countMovableTiles(matrix, TILE_VALUES.floor));
+  if (!import.meta.env.DEV) {
+    return computedWinLength;
+  }
+
+  const requestedValue = new URLSearchParams(window.location.search).get('winLength');
+  const requestedWinLength = Number(requestedValue);
+  return requestedValue !== null &&
+    Number.isInteger(requestedWinLength) &&
+    requestedWinLength >= 3 &&
+    requestedWinLength <= computedWinLength
+    ? requestedWinLength
+    : computedWinLength;
+}
+
 export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = () => {} } = {}) {
   let disposed = false;
 
+  let levelMatrix = createLevelMatrix();
+  let winLength = getRuntimeWinLength(levelMatrix);
   const context = canvas.getContext('2d');
   if (!context) {
-    onStateUpdate({ score: 0, gameState: GAME_STATES.error, error: 'Unable to initialize game canvas' });
+    onStateUpdate({
+      score: 0,
+      length: 1,
+      winLength,
+      gameState: GAME_STATES.error,
+      error: 'Unable to initialize game canvas'
+    });
     return {
       restart() {
         if (disposed) {
@@ -262,17 +256,19 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     artifact: createFallbackTexture('A', '#f59e0b', '#422006')
   };
 
-  let levelMatrix = createLevelMatrix();
   let thread = [{ x: 1, y: 1 }];
   let dx = 0;
   let dy = 0;
+  let directionQueue = [];
   let artifact = pickRandomArtifact(levelMatrix, thread);
+  let artifactsCollected = 0;
   let score = 0;
-  let gameState = GAME_STATES.playing;
+  let gameState = GAME_STATES.loading;
   let timerId = 0;
   let running = false;
   let keydownListenerAdded = false;
   let audioLoadWarningLogged = false;
+  let lastEmittedState = null;
   const pendingAssetLoads = new Set();
   const audioAssets = new Set(Object.values(audio));
   const managedAudioCleanups = new Set();
@@ -310,17 +306,35 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
   const tileSize = canvas.width / GRID_COLS;
 
   const emitStateUpdate = () => {
-    onStateUpdate({
+    const nextState = {
       score,
-      gameState
-    });
+      length: thread.length,
+      winLength,
+      gameState,
+      ...(gameState === GAME_STATES.error ? { error: 'Failed to load game assets' } : {})
+    };
+    if (
+      lastEmittedState &&
+      lastEmittedState.score === nextState.score &&
+      lastEmittedState.length === nextState.length &&
+      lastEmittedState.winLength === nextState.winLength &&
+      lastEmittedState.gameState === nextState.gameState &&
+      lastEmittedState.error === nextState.error
+    ) {
+      return;
+    }
+    lastEmittedState = nextState;
+    onStateUpdate(nextState);
   };
 
   const resetGame = () => {
     levelMatrix = createLevelMatrix();
+    winLength = getRuntimeWinLength(levelMatrix);
     thread = [{ x: 1, y: 1 }];
     dx = 0;
     dy = 0;
+    directionQueue = [];
+    artifactsCollected = 0;
     score = 0;
     artifact = pickRandomArtifact(levelMatrix, thread);
     gameState = GAME_STATES.playing;
@@ -402,47 +416,46 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       return;
     }
 
+    if (directionQueue.length > 0) {
+      const nextDirection = directionQueue.shift();
+      dx = nextDirection.dx;
+      dy = nextDirection.dy;
+    }
+
     if (dx === 0 && dy === 0) {
       scheduleNextFrame();
       return;
     }
 
-    const newHead = { x: thread[0].x + dx, y: thread[0].y + dy };
+    const result = stepSnake(thread, { dx, dy }, {
+      matrix: levelMatrix,
+      wallValue: TILE_VALUES.wall,
+      cols: GRID_COLS,
+      rows: GRID_ROWS,
+      artifact
+    });
 
-    if (!isInsideGrid(newHead.x, newHead.y) || levelMatrix[newHead.y][newHead.x] === TILE_VALUES.wall) {
+    if (result.status === 'wall' || result.status === 'self') {
       playAudio(audio.crash);
-      stopBgm();
       endGame(GAME_STATES.gameOver);
       return;
     }
 
-    const selfCollision = thread.some((segment) => segment.x === newHead.x && segment.y === newHead.y);
-    if (selfCollision) {
-      playAudio(audio.crash);
-      stopBgm();
-      endGame(GAME_STATES.gameOver);
-      return;
-    }
-
-    const collectedArtifact = artifact && newHead.x === artifact.x && newHead.y === artifact.y;
-
-    thread.unshift(newHead);
-
-    if (collectedArtifact) {
+    thread = result.thread;
+    if (result.status === 'collected') {
       playAudio(audio.pickup);
-      score += 1;
+      artifactsCollected += 1;
+      score = scoreForArtifacts(artifactsCollected);
+      if (hasWon(thread.length, winLength)) {
+        endGame(GAME_STATES.win);
+        return;
+      }
+
       artifact = pickRandomArtifact(levelMatrix, thread);
       if (!artifact) {
         endGame(GAME_STATES.win);
         return;
       }
-
-      if (score >= WIN_SCORE) {
-        endGame(GAME_STATES.win);
-        return;
-      }
-    } else {
-      thread.pop();
     }
 
     emitStateUpdate();
@@ -483,14 +496,21 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       return;
     }
 
-    const isReverse = nextDirection.dx === -dx && nextDirection.dy === -dy && (dx !== 0 || dy !== 0);
-    if (isReverse) {
+    const wasIdle = dx === 0 && dy === 0 && directionQueue.length === 0;
+    const nextQueue = enqueueDirection(
+      directionQueue,
+      { dx, dy },
+      nextDirection,
+      2,
+      thread.length
+    );
+    if (nextQueue.length === directionQueue.length) {
+      if (directionQueue.length >= 2) {
+        event.preventDefault();
+      }
       return;
     }
-
-    const wasIdle = dx === 0 && dy === 0;
-    dx = nextDirection.dx;
-    dy = nextDirection.dy;
+    directionQueue = nextQueue;
 
     if (wasIdle && audio.bgm?.paused) {
       managedAudioCleanups.add(registerManagedAudio(audio.bgm));
@@ -547,7 +567,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
   };
 
   const start = async () => {
-    onStateUpdate({ score: 0, gameState: GAME_STATES.loading });
+    emitStateUpdate();
     window.clearTimeout(timerId);
 
     try {
@@ -558,6 +578,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
 
       window.addEventListener('keydown', handleKeyDown, true);
       keydownListenerAdded = true;
+      gameState = GAME_STATES.playing;
       running = true;
       emitStateUpdate();
       draw();
@@ -568,11 +589,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       }
       cancelPendingAssetLoads();
       console.error('Failed to load game assets');
-      onStateUpdate({
-        score: 0,
-        gameState: GAME_STATES.error,
-        error: 'Failed to load game assets'
-      });
+      gameState = GAME_STATES.error;
+      emitStateUpdate();
     }
   };
 

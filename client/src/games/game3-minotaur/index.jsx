@@ -6,7 +6,7 @@ export default function Game() {
   const { canvasRef, status } = useGameEngine(createEngine);
   const scoreboardText = status.gameState === 'ERROR'
     ? `MYTHIC THREAD LENGTH: ${status.error}`
-    : `MYTHIC THREAD LENGTH: ${status.score}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
+    : `MYTHIC THREAD | LENGTH: ${status.length ?? 1} / ${status.winLength ?? '-'} | SCORE: ${status.score}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
 
   return (
     <ArcadeCabinet
