@@ -1,13 +1,18 @@
 import { findGame } from '../../data/games';
 import { playManagedAudio, registerManagedAudio, stopAllManagedAudio } from '../../utils/audioManager.js';
 import {
+  BANNER_MS,
   countMovableTiles,
   createLevelMatrix,
   enqueueDirection,
+  evaluateProgress,
+  FINAL_BONUS,
+  getLevelTargets,
   getWinLength,
   GRID_COLS,
   GRID_ROWS,
-  hasWon,
+  parseTargetsParam,
+  pointsForLevel,
   scoreForArtifacts,
   stepSnake,
   TILE_VALUES
@@ -36,7 +41,8 @@ const ASSET_PATHS = {
 const AUDIO_PATHS = {
   bgm: '/assets/game03_minotaur/audio/bgm_myth.wav',
   pickup: '/assets/game03_minotaur/audio/pickup.wav',
-  crash: '/assets/game03_minotaur/audio/crash.wav'
+  crash: '/assets/game03_minotaur/audio/crash.wav',
+  levelup: '/assets/game03_minotaur/audio/levelup.wav'
 };
 
 function loadImage(src, trackPendingLoad) {
@@ -161,6 +167,14 @@ function pickRandomArtifact(levelMatrix, thread) {
   return cells[Math.floor(Math.random() * cells.length)];
 }
 
+function getRuntimeLevelTargets(winLength) {
+  const defaultTargets = getLevelTargets(winLength);
+  if (!import.meta.env.DEV) {
+    return defaultTargets;
+  }
+  return parseTargetsParam(window.location.search, winLength) || defaultTargets;
+}
+
 function createFallbackTexture(label, fillStyle, textColor = '#ffffff') {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
@@ -186,19 +200,7 @@ function drawTile(context, image, fallback, x, y, size) {
 }
 
 function getRuntimeWinLength(matrix) {
-  const computedWinLength = getWinLength(countMovableTiles(matrix, TILE_VALUES.floor));
-  if (!import.meta.env.DEV) {
-    return computedWinLength;
-  }
-
-  const requestedValue = new URLSearchParams(window.location.search).get('winLength');
-  const requestedWinLength = Number(requestedValue);
-  return requestedValue !== null &&
-    Number.isInteger(requestedWinLength) &&
-    requestedWinLength >= 3 &&
-    requestedWinLength <= computedWinLength
-    ? requestedWinLength
-    : computedWinLength;
+  return getWinLength(countMovableTiles(matrix, TILE_VALUES.floor));
 }
 
 export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = () => {} } = {}) {
@@ -206,12 +208,15 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
 
   let levelMatrix = createLevelMatrix();
   let winLength = getRuntimeWinLength(levelMatrix);
+  let levelTargets = getRuntimeLevelTargets(winLength);
   const context = canvas.getContext('2d');
   if (!context) {
     onStateUpdate({
       score: 0,
       length: 1,
-      winLength,
+      target: levelTargets[0],
+      level: 1,
+      levelCount: levelTargets.length,
       gameState: GAME_STATES.error,
       error: 'Unable to initialize game canvas'
     });
@@ -233,7 +238,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
   const audio = {
     bgm: new Audio(),
     pickup: new Audio(),
-    crash: new Audio()
+    crash: new Audio(),
+    levelup: new Audio()
   };
   audio.bgm.loop = true;
   Object.values(audio).forEach((sound) => {
@@ -263,6 +269,12 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
   let artifact = pickRandomArtifact(levelMatrix, thread);
   let artifactsCollected = 0;
   let score = 0;
+  let levelIndex = 0;
+  let bannerTicksLeft = 0;
+  let levelBannerLevel = 0;
+  let levelBannerPoints = 0;
+  let levelBannerNextTarget = 0;
+  let finalLevelPoints = 0;
   let gameState = GAME_STATES.loading;
   let timerId = 0;
   let running = false;
@@ -309,7 +321,9 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     const nextState = {
       score,
       length: thread.length,
-      winLength,
+      target: levelTargets[levelIndex],
+      level: levelIndex + 1,
+      levelCount: levelTargets.length,
       gameState,
       ...(gameState === GAME_STATES.error ? { error: 'Failed to load game assets' } : {})
     };
@@ -317,7 +331,9 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       lastEmittedState &&
       lastEmittedState.score === nextState.score &&
       lastEmittedState.length === nextState.length &&
-      lastEmittedState.winLength === nextState.winLength &&
+      lastEmittedState.target === nextState.target &&
+      lastEmittedState.level === nextState.level &&
+      lastEmittedState.levelCount === nextState.levelCount &&
       lastEmittedState.gameState === nextState.gameState &&
       lastEmittedState.error === nextState.error
     ) {
@@ -330,12 +346,19 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
   const resetGame = () => {
     levelMatrix = createLevelMatrix();
     winLength = getRuntimeWinLength(levelMatrix);
+    levelTargets = getRuntimeLevelTargets(winLength);
     thread = [{ x: 1, y: 1 }];
     dx = 0;
     dy = 0;
     directionQueue = [];
     artifactsCollected = 0;
     score = 0;
+    levelIndex = 0;
+    bannerTicksLeft = 0;
+    levelBannerLevel = 0;
+    levelBannerPoints = 0;
+    levelBannerNextTarget = 0;
+    finalLevelPoints = 0;
     artifact = pickRandomArtifact(levelMatrix, thread);
     gameState = GAME_STATES.playing;
     emitStateUpdate();
@@ -369,6 +392,20 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       drawTile(context, image, fallback, segment.x * tileSize, segment.y * tileSize, tileSize);
     });
 
+    if (gameState === GAME_STATES.playing && bannerTicksLeft > 0) {
+      context.save();
+      context.fillStyle = 'rgba(0, 0, 0, 0.72)';
+      context.fillRect(0, 0, width, height);
+      context.fillStyle = '#f8fafc';
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.font = '700 32px Inter, system-ui, sans-serif';
+      context.fillText(`LEVEL ${levelBannerLevel} CLEARED!`, width / 2, height / 2 - 42);
+      context.fillText(`+${levelBannerPoints} POINTS`, width / 2, height / 2);
+      context.fillText(`NEXT TARGET: LENGTH ${levelBannerNextTarget}`, width / 2, height / 2 + 42);
+      context.restore();
+    }
+
     if (gameState === GAME_STATES.win || gameState === GAME_STATES.gameOver) {
       context.save();
       context.fillStyle = 'rgba(0, 0, 0, 0.72)';
@@ -377,11 +414,12 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       context.textAlign = 'center';
       context.textBaseline = 'middle';
       context.font = '700 32px Inter, system-ui, sans-serif';
-      context.fillText(
-        gameState === GAME_STATES.win ? 'YOU WIN! Press ENTER to Restart' : 'GAME OVER! Press ENTER to Restart',
-        width / 2,
-        height / 2
-      );
+      if (gameState === GAME_STATES.win) {
+        context.fillText('YOU WIN! Press ENTER to Restart', width / 2, height / 2 - 22);
+        context.fillText(`+${finalLevelPoints} +${FINAL_BONUS} FINAL BONUS`, width / 2, height / 2 + 24);
+      } else {
+        context.fillText('GAME OVER! Press ENTER to Restart', width / 2, height / 2);
+      }
       context.restore();
     }
   };
@@ -408,11 +446,45 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     onGameOver(score);
   };
 
+  const winWithFinalBonus = () => {
+    levelIndex = levelTargets.length - 1;
+    finalLevelPoints = pointsForLevel(levelIndex);
+    score += finalLevelPoints + FINAL_BONUS;
+    bannerTicksLeft = 0;
+    endGame(GAME_STATES.win);
+  };
+
+  const clearCurrentLevel = () => {
+    const earnedPoints = pointsForLevel(levelIndex);
+    if (levelIndex === levelTargets.length - 1) {
+      finalLevelPoints = earnedPoints;
+      score += earnedPoints + FINAL_BONUS;
+      endGame(GAME_STATES.win);
+      return;
+    }
+
+    score += earnedPoints;
+    levelBannerLevel = levelIndex + 1;
+    levelBannerPoints = earnedPoints;
+    levelIndex += 1;
+    levelBannerNextTarget = levelTargets[levelIndex];
+    bannerTicksLeft = Math.ceil(BANNER_MS / FRAME_MS);
+    playAudio(audio.levelup || audio.pickup);
+    emitStateUpdate();
+  };
+
   function loop() {
     if (disposed) {
       return;
     }
     if (!running || gameState !== GAME_STATES.playing) {
+      return;
+    }
+
+    if (bannerTicksLeft > 0) {
+      draw();
+      bannerTicksLeft -= 1;
+      scheduleNextFrame();
       return;
     }
 
@@ -443,19 +515,28 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
 
     thread = result.thread;
     if (result.status === 'collected') {
-      playAudio(audio.pickup);
       artifactsCollected += 1;
       score = scoreForArtifacts(artifactsCollected);
-      if (hasWon(thread.length, winLength)) {
-        endGame(GAME_STATES.win);
+      artifact = pickRandomArtifact(levelMatrix, thread);
+      if (!artifact) {
+        playAudio(audio.pickup);
+        winWithFinalBonus();
         return;
       }
 
-      artifact = pickRandomArtifact(levelMatrix, thread);
-      if (!artifact) {
-        endGame(GAME_STATES.win);
+      const progress = evaluateProgress(thread.length, levelTargets, levelIndex);
+      if (progress.cleared) {
+        if (progress.final) {
+          playAudio(audio.pickup);
+          clearCurrentLevel();
+          return;
+        }
+        clearCurrentLevel();
+        draw();
+        scheduleNextFrame();
         return;
       }
+      playAudio(audio.pickup);
     }
 
     emitStateUpdate();
@@ -541,7 +622,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
   };
 
   const loadAssets = async () => {
-    const [floor, wall, head, body, artifactImage, bgm, pickup, crash] = await Promise.all([
+    const [floor, wall, head, body, artifactImage, bgm, pickup, crash, levelup] = await Promise.all([
       loadImage(ASSET_PATHS.floor, trackPendingLoad),
       loadImage(ASSET_PATHS.wall, trackPendingLoad),
       loadImage(ASSET_PATHS.head, trackPendingLoad),
@@ -549,7 +630,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       loadImage(ASSET_PATHS.artifact, trackPendingLoad),
       loadOptionalAudio(audio.bgm, AUDIO_PATHS.bgm),
       loadOptionalAudio(audio.pickup, AUDIO_PATHS.pickup),
-      loadOptionalAudio(audio.crash, AUDIO_PATHS.crash)
+      loadOptionalAudio(audio.crash, AUDIO_PATHS.crash),
+      loadOptionalAudio(audio.levelup, AUDIO_PATHS.levelup)
     ]);
 
     if (disposed) {
@@ -564,6 +646,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     audio.bgm = bgm;
     audio.pickup = pickup;
     audio.crash = crash;
+    audio.levelup = levelup;
   };
 
   const start = async () => {
@@ -640,6 +723,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       audio.bgm = null;
       audio.pickup = null;
       audio.crash = null;
+      audio.levelup = null;
     }
   };
 }

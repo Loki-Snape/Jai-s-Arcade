@@ -6,6 +6,11 @@ export const TILE_VALUES = {
 };
 export const SCORE_PER_ARTIFACT = 10;
 export const WIN_MARGIN = 4;
+export const LEVEL_COUNT = 10;
+export const START_TARGET = 8;
+export const LEVEL_POINTS = [50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000];
+export const FINAL_BONUS = 100000;
+export const BANNER_MS = 2000;
 
 function makeGrid(rows, cols, fillValue) {
   return Array.from({ length: rows }, () => Array.from({ length: cols }, () => fillValue));
@@ -48,12 +53,65 @@ export function getWinLength(movableTiles) {
   return Math.max(2, movableTiles - WIN_MARGIN);
 }
 
-export function hasWon(length, winLength) {
-  return length >= winLength;
-}
-
 export function scoreForArtifacts(artifactCount) {
   return artifactCount * SCORE_PER_ARTIFACT;
+}
+
+export function getLevelTargets(winLength, levelCount = LEVEL_COUNT, start = START_TARGET) {
+  const maxLevels = Math.max(1, Math.floor(levelCount));
+  const firstTarget = Math.min(start, winLength);
+  const targetCount = winLength >= start
+    ? Math.min(maxLevels, winLength - start + 1)
+    : 1;
+
+  if (targetCount === 1) {
+    return [winLength];
+  }
+
+  const interval = (winLength - firstTarget) / (targetCount - 1);
+  return Array.from({ length: targetCount }, (_, index) => (
+    index === targetCount - 1
+      ? winLength
+      : Math.round(firstTarget + interval * index)
+  ));
+}
+
+export function pointsForLevel(levelIndex) {
+  return LEVEL_POINTS[Math.min(levelIndex, LEVEL_POINTS.length - 1)];
+}
+
+export function evaluateProgress(length, targets, levelIndex) {
+  const cleared = length >= targets[levelIndex];
+  return {
+    cleared,
+    final: cleared && levelIndex === targets.length - 1
+  };
+}
+
+export function parseTargetsParam(search, winLength) {
+  const value = new URLSearchParams(search).get('targets');
+  if (value === null || value.length === 0) {
+    return null;
+  }
+
+  const parts = value.split(',');
+  const targets = [];
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return null;
+    }
+    const target = Number(trimmed);
+    if (
+      target < 2 ||
+      target > winLength ||
+      (targets.length > 0 && target <= targets[targets.length - 1])
+    ) {
+      return null;
+    }
+    targets.push(target);
+  }
+  return targets.length > 0 ? targets : null;
 }
 
 export function isOpposite(a, b) {
