@@ -5,10 +5,9 @@ import ArcadeCabinet from '../../components/ArcadeCabinet';
 export default function Game() {
   const { canvasRef, status, restart } = useGameEngine(createEngine);
   const isGameOver = status.gameState === 'GAME_OVER';
-  const isWin = status.gameState === 'WIN';
   const scoreboard = status.gameState === 'ERROR'
     ? `FREQUENCY TUNER | ${status.error}`
-    : `FREQUENCY TUNER | SCORE: ${status.score} | LIVES: ${status.lives ?? 3}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
+    : `FREQUENCY TUNER | LEVEL ${status.level ?? 1} | SCORE: ${status.score ?? 0} | LIVES: ${status.lives ?? 3}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
 
   const endScreenStyle = {
     minHeight: '100%',
@@ -41,10 +40,8 @@ export default function Game() {
     borderRadius: '999px',
     border: '1px solid rgba(255, 255, 255, 0.16)',
     background: 'linear-gradient(180deg, rgba(14, 18, 24, 0.98), rgba(4, 6, 10, 1))',
-    color: isGameOver ? '#ff6b6b' : '#7CFF7A',
-    boxShadow: isGameOver
-      ? '0 0 18px rgba(255, 52, 52, 0.45), 0 0 40px rgba(255, 52, 52, 0.18)'
-      : '0 0 18px rgba(124, 255, 122, 0.45), 0 0 40px rgba(124, 255, 122, 0.18)',
+    color: '#ff6b6b',
+    boxShadow: '0 0 18px rgba(255, 52, 52, 0.45), 0 0 40px rgba(255, 52, 52, 0.18)',
     cursor: 'pointer',
     fontFamily: 'Press Start 2P, monospace',
     fontSize: '0.72rem',
@@ -52,21 +49,15 @@ export default function Game() {
     textTransform: 'uppercase'
   };
 
-  const overlay = (isGameOver || isWin) ? (
+  const overlay = isGameOver ? (
     <div style={endScreenOverlayStyle}>
       <div style={endPanelStyle}>
-        {isGameOver ? (
-          <h2 style={{ margin: 0, color: '#ff4d4d', fontFamily: 'Press Start 2P, monospace', fontSize: 'clamp(1.8rem, 4vw, 3rem)', letterSpacing: '0.12em', textShadow: '0 0 14px rgba(255, 61, 61, 0.8), 0 0 32px rgba(255, 61, 61, 0.35)' }}>
-            SIGNAL LOST
-          </h2>
-        ) : (
-          <h2 style={{ margin: 0, color: '#7CFF7A', fontFamily: 'Press Start 2P, monospace', fontSize: 'clamp(1.6rem, 3.6vw, 2.9rem)', letterSpacing: '0.12em', textShadow: '0 0 14px rgba(124, 255, 122, 0.8), 0 0 32px rgba(124, 255, 122, 0.35)' }}>
-            MESSAGE DECODED
-          </h2>
-        )}
+        <h2 style={{ margin: 0, color: '#ff4d4d', fontFamily: 'Press Start 2P, monospace', fontSize: 'clamp(1.8rem, 4vw, 3rem)', letterSpacing: '0.12em', textShadow: '0 0 14px rgba(255, 61, 61, 0.8), 0 0 32px rgba(255, 61, 61, 0.35)' }}>
+          SIGNAL LOST
+        </h2>
 
         <p style={{ margin: 0, color: '#cbd5e1', fontFamily: 'Inter, system-ui, sans-serif', fontSize: '1rem', letterSpacing: '0.08em' }}>
-          FINAL SCORE: {status.score}
+          FINAL SCORE: {status.score ?? 0}
         </p>
 
         <button type="button" style={restartButtonStyle} onClick={restart}>
