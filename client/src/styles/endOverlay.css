@@ -1,0 +1,176 @@
+.end-overlay {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: clamp(10px, 3vw, 28px);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  color: #e2e8f0;
+  background:
+    radial-gradient(circle at top, color-mix(in srgb, var(--ac-accent) 16%, transparent), transparent 42%),
+    rgba(2, 4, 10, 0.94);
+  font-family: Inter, system-ui, sans-serif;
+}
+
+.end-overlay__panel {
+  box-sizing: border-box;
+  width: min(520px, 100%);
+  max-height: 100%;
+  min-height: 0;
+  display: grid;
+  gap: clamp(8px, 1.6vh, 16px);
+  justify-items: center;
+  align-content: center;
+  overflow: hidden;
+  padding: clamp(12px, 2.5vh, 24px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 20px;
+  background:
+    radial-gradient(circle at top, rgba(255, 255, 255, 0.08), transparent 38%),
+    linear-gradient(180deg, #080a10, #11131a);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04), 0 0 36px rgba(0, 0, 0, 0.7);
+  text-align: center;
+}
+
+.end-overlay__title {
+  margin: 0;
+  color: var(--ac-accent);
+  font-family: 'Press Start 2P', monospace;
+  font-size: clamp(0.9rem, 2vw, 1.45rem);
+  line-height: 1.5;
+  text-shadow: 0 0 14px var(--ac-glow);
+}
+
+.end-overlay__subtitle,
+.end-overlay__final-score {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: clamp(0.75rem, 1.5vw, 1rem);
+  line-height: 1.5;
+}
+
+.end-overlay__subtitle {
+  max-width: 42ch;
+}
+
+.end-overlay__save {
+  min-height: 1.5em;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #cbd5e1;
+  font-size: clamp(0.68rem, 1.2vw, 0.85rem);
+  text-align: center;
+}
+
+.end-overlay__link,
+.end-overlay__retry {
+  color: var(--ac-accent);
+}
+
+.end-overlay__retry,
+.leaderboard__retry {
+  border: 0;
+  padding: 2px 6px;
+  background: transparent;
+  color: var(--ac-accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.leaderboard {
+  box-sizing: border-box;
+  width: min(420px, 100%);
+  min-height: 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(2, 6, 23, 0.58);
+  overflow: hidden;
+}
+
+.leaderboard__title {
+  margin: 0 0 6px;
+  color: var(--ac-accent);
+  font-family: 'Press Start 2P', monospace;
+  font-size: clamp(0.55rem, 1vw, 0.72rem);
+}
+
+.leaderboard__message {
+  margin: 4px 0;
+  font-size: clamp(0.65rem, 1vw, 0.8rem);
+}
+
+.leaderboard__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.leaderboard__row {
+  display: grid;
+  grid-template-columns: 2.5ch minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 2px 4px;
+  font-size: clamp(0.62rem, 1vw, 0.78rem);
+  text-align: left;
+}
+
+.leaderboard__row--current {
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ac-accent) 16%, transparent);
+  color: var(--ac-accent);
+}
+
+.leaderboard__username {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leaderboard__score {
+  font-variant-numeric: tabular-nums;
+}
+
+.end-overlay__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.end-overlay__button {
+  max-width: 100%;
+  padding: 10px 16px;
+  border: 1px solid color-mix(in srgb, var(--ac-accent) 72%, white);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(14, 18, 24, 0.98), rgba(4, 6, 10, 1));
+  color: var(--ac-accent);
+  font-family: 'Press Start 2P', monospace;
+  font-size: clamp(0.52rem, 1vw, 0.7rem);
+  line-height: 1.5;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  box-shadow: 0 0 16px var(--ac-glow);
+}
+
+.end-overlay__button:focus-visible,
+.end-overlay__retry:focus-visible,
+.leaderboard__retry:focus-visible,
+.end-overlay__link:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+.end-overlay__button--back {
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #e2e8f0;
+  box-shadow: none;
+}

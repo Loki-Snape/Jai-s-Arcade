@@ -218,6 +218,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       level: 1,
       levelCount: levelTargets.length,
       gameState: GAME_STATES.error,
+      phase: 'playing',
       error: 'Unable to initialize game canvas'
     });
     return {
@@ -325,6 +326,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       level: levelIndex + 1,
       levelCount: levelTargets.length,
       gameState,
+      phase: gameState === GAME_STATES.win || gameState === GAME_STATES.gameOver ? 'over' : 'playing',
       ...(gameState === GAME_STATES.error ? { error: 'Failed to load game assets' } : {})
     };
     if (
@@ -406,22 +408,6 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       context.restore();
     }
 
-    if (gameState === GAME_STATES.win || gameState === GAME_STATES.gameOver) {
-      context.save();
-      context.fillStyle = 'rgba(0, 0, 0, 0.72)';
-      context.fillRect(0, 0, width, height);
-      context.fillStyle = '#f8fafc';
-      context.textAlign = 'center';
-      context.textBaseline = 'middle';
-      context.font = '700 32px Inter, system-ui, sans-serif';
-      if (gameState === GAME_STATES.win) {
-        context.fillText('YOU WIN! Press ENTER to Restart', width / 2, height / 2 - 22);
-        context.fillText(`+${finalLevelPoints} +${FINAL_BONUS} FINAL BONUS`, width / 2, height / 2 + 24);
-      } else {
-        context.fillText('GAME OVER! Press ENTER to Restart', width / 2, height / 2);
-      }
-      context.restore();
-    }
   };
 
   const scheduleNextFrame = () => {
@@ -659,7 +645,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
         return;
       }
 
-      window.addEventListener('keydown', handleKeyDown, true);
+      window.addEventListener('keydown', handleKeyDown);
       keydownListenerAdded = true;
       gameState = GAME_STATES.playing;
       running = true;
@@ -695,7 +681,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       window.clearTimeout(timerId);
       timerId = 0;
       if (keydownListenerAdded) {
-        window.removeEventListener('keydown', handleKeyDown, true);
+        window.removeEventListener('keydown', handleKeyDown);
         keydownListenerAdded = false;
       }
       cancelPendingAssetLoads();

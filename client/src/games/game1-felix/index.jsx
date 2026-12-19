@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { game, createEngine } from './engine.js';
 import { useScoreSubmit } from '../../hooks/useScoreSubmit.js';
 import ArcadeCabinet from '../../components/ArcadeCabinet';
+import EndOverlay from '../../components/EndOverlay.jsx';
 import { useGameEngine } from '../../hooks/useGameEngine';
 
 const GAME_ID = game.id;
@@ -18,50 +19,90 @@ function getModeDisplay(currentMode) {
 }
 
 export default function Game() {
+  const navigate = useNavigate();
   const {
-    status: scoreStatus,
-    message: scoreMessage,
+    status: scoreSubmitStatus,
+    message: scoreSubmitMessage,
     submitScore,
-    reset
+    reset: resetScoreSubmit
   } = useScoreSubmit(GAME_ID);
-  const { canvasRef, status, restart } = useGameEngine(createEngine, { onGameOver: submitScore });
+  const [phase, setPhase] = useState('menu');
+  const [finalScore, setFinalScore] = useState(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const submittedThisRound = useRef(false);
+
+  const handleGameOver = useCallback((score) => {
+    if (submittedThisRound.current) {
+      return;
+    }
+    submittedThisRound.current = true;
+    setFinalScore(score);
+    setPhase('over');
+    void submitScore(score);
+  }, [submitScore]);
+
+  const { canvasRef, status, restart } = useGameEngine(createEngine, { onGameOver: handleGameOver });
 
   useEffect(() => {
-    if (['MENU', 'FELIX_MODE', 'RALPH_MODE'].includes(status.currentMode ?? 'MENU')) {
-      reset();
+    if (status.phase === 'menu' && status.gameState !== 'LOADING' && status.gameState !== 'ERROR') {
+      setPhase('menu');
+    } else if (status.phase === 'playing') {
+      setPhase('playing');
+    } else if (status.phase === 'over') {
+      setPhase('over');
     }
-  }, [status.currentMode, reset]);
+  }, [status.phase, status.gameState]);
+
+  useEffect(() => {
+    if (scoreSubmitStatus === 'saved') {
+      setRefreshKey((key) => key + 1);
+    }
+  }, [scoreSubmitStatus]);
 
   useEffect(() => {
     canvasRef.current?.focus();
   }, []);
 
-  const scoreMessageStyle = {
-    position: 'absolute',
-    left: '50%',
-    bottom: '2.5%',
-    transform: 'translateX(-50%)',
-    zIndex: 3,
-    maxWidth: '90%',
-    padding: '6px 14px',
-    borderRadius: '999px',
-    background: 'rgba(2, 6, 23, 0.82)',
-    fontFamily: "'Press Start 2P', monospace",
-    fontSize: 'clamp(0.45rem, 0.9vw, 0.7rem)',
-    textAlign: 'center',
-    pointerEvents: 'auto',
-    color: scoreStatus === 'saved'
-      ? '#8ef08b'
-      : ['login_required', 'skipped', 'saving'].includes(scoreStatus)
-        ? '#fbbf24'
-        : '#fb7185'
-  };
+  const startOrRestart = useCallback(() => {
+    submittedThisRound.current = false;
+    setFinalScore(null);
+    resetScoreSubmit();
+    restart();
+  }, [resetScoreSubmit, restart]);
+
   const secondsLeft = status.secondsLeft ?? 120;
   const minutesText = Math.floor(secondsLeft / 60);
   const secondsText = String(secondsLeft % 60).padStart(2, '0');
   const scoreboardText = status.gameState === 'ERROR'
     ? `FIX-IT FELIX | ${status.error}`
-    : `${getModeDisplay(status.currentMode ?? 'MENU')} | LEVEL ${status.level ?? 1} | SCORE: ${status.score} | TIME ${minutesText}:${secondsText}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
+    : `${getModeDisplay(status.currentMode ?? 'MENU')} | LEVEL ${status.level ?? 1} | SCORE: ${status.score ?? 0} | TIME ${minutesText}:${secondsText}${status.gameState === 'LOADING' ? ' | LOADING...' : ''}`;
+
+  let overlay = null;
+  if (phase === 'menu' && status.gameState !== 'LOADING' && status.gameState !== 'ERROR') {
+    overlay = (
+      <EndOverlay
+        mode="menu"
+        title="Fix-It Felix"
+        subtitle="Start or F: Fix-it. R: Wreck-it. Move with the arrow keys."
+        onPrimary={startOrRestart}
+        primaryLabel="Start"
+      />
+    );
+  } else if (phase === 'over' && finalScore !== null) {
+    overlay = (
+      <EndOverlay
+        mode="over"
+        title="Game over"
+        score={finalScore}
+        scoreSubmit={{ status: scoreSubmitStatus, message: scoreSubmitMessage, submitScore }}
+        gameId={GAME_ID}
+        onPrimary={startOrRestart}
+        primaryLabel="Restart"
+        onBack={() => navigate('/')}
+        extra={{ refreshKey }}
+      />
+    );
+  }
 
   return (
     <ArcadeCabinet
@@ -70,18 +111,7 @@ export default function Game() {
       scoreboard={scoreboardText}
       canvasRef={canvasRef}
       canvasProps={{ id: 'gameCanvas' }}
-    >
-      {scoreStatus !== 'idle' ? (
-          <div aria-live="polite" style={scoreMessageStyle}>
-            {scoreMessage}
-            {scoreStatus === 'login_required' && (
-              <>
-                {' '}
-                <Link to="/auth" style={{ color: 'inherit' }}>Log in</Link>
-              </>
-            )}
-          </div>
-      ) : null}
-    </ArcadeCabinet>
+      overlay={overlay}
+    />
   );
 }

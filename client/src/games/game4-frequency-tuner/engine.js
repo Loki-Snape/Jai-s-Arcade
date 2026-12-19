@@ -190,6 +190,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       level: getDevStartLevel(),
       zonesLeft: zonesForLevel(getDevStartLevel()),
       gameState: GAME_STATES.ERROR,
+      phase: 'playing',
       error: 'Unable to initialize game canvas'
     });
     return {
@@ -331,6 +332,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       level,
       zonesLeft: targetZones.filter((zone) => !zone.locked).length,
       gameState,
+      phase: gameState === GAME_STATES.GAME_OVER ? 'over' : 'playing',
       ...(gameState === GAME_STATES.ERROR ? { error: errorMessage } : {})
     };
     if (
@@ -710,7 +712,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
         return;
       }
 
-      window.addEventListener('keydown', handleKeyDown, true);
+      window.addEventListener('keydown', handleKeyDown);
       keydownListenerAttached = true;
       startCanvasListener = () => {
         canvasListenerAttached = false;
@@ -753,7 +755,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       window.cancelAnimationFrame(animationFrameId);
       animationFrameId = 0;
       if (keydownListenerAttached) {
-        window.removeEventListener('keydown', handleKeyDown, true);
+        window.removeEventListener('keydown', handleKeyDown);
         keydownListenerAttached = false;
       }
       if (canvasListenerAttached && startCanvasListener) {

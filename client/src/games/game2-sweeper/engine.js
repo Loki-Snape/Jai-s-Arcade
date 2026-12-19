@@ -290,6 +290,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       score: 0,
       level: 1,
       gameState: GAME_STATES.ERROR,
+      phase: 'playing',
       error: 'Unable to initialize game canvas'
     });
     return {
@@ -333,14 +334,11 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     entity: createFallbackTexture('E', '#ef4444')
   };
 
-  let overlayTexture = createFallbackTexture('', '#000000');
-
   let levelMatrix = buildLevelMatrix();
   let gameState = GAME_STATES.LOADING;
   let score = 0;
   let level = 1;
   let running = false;
-  let gameOverMessage = '';
   let animationFrameId = 0;
   let lastTimestamp = 0;
   let ghostTimerMs = 0;
@@ -382,6 +380,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       score,
       level,
       gameState,
+      phase: gameState === GAME_STATES.GAME_OVER ? 'over' : 'playing',
       ...(gameState === GAME_STATES.ERROR ? { error: errorMessage } : {})
     };
     if (
@@ -443,7 +442,6 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     score = 0;
     level = 1;
     gameState = GAME_STATES.PLAYING;
-    gameOverMessage = '';
     errorMessage = '';
     ghostTimerMs = 0;
     lastTimestamp = 0;
@@ -491,16 +489,6 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       context.restore();
     }
 
-    if (gameState === GAME_STATES.GAME_OVER) {
-      context.drawImage(overlayTexture, 0, 0, width, height);
-      context.save();
-      context.fillStyle = '#f8fafc';
-      context.textAlign = 'center';
-      context.textBaseline = 'middle';
-      context.font = '700 32px Inter, system-ui, sans-serif';
-      context.fillText(gameOverMessage, width / 2, height / 2);
-      context.restore();
-    }
   };
 
   const endGame = () => {
@@ -509,7 +497,6 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     }
 
     gameState = GAME_STATES.GAME_OVER;
-    gameOverMessage = 'CAUGHT! Press ENTER to Restart';
     running = false;
     window.cancelAnimationFrame(animationFrameId);
     animationFrameId = 0;
@@ -705,7 +692,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       }
 
       resetGame();
-      window.addEventListener('keydown', handleKeyDown, true);
+      window.addEventListener('keydown', handleKeyDown);
 
       if (audio.bgm) {
         try {
@@ -766,7 +753,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       window.cancelAnimationFrame(animationFrameId);
       animationFrameId = 0;
       window.removeEventListener('resize', resizeCanvas);
-      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
       clearBgmGestureListeners();
       cancelPendingAssetLoads();
       stopAllManagedAudio();
@@ -794,7 +781,6 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       Object.keys(fallbackTextures).forEach((key) => {
         fallbackTextures[key] = null;
       });
-      overlayTexture = null;
     }
   };
 }

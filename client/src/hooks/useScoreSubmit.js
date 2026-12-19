@@ -1,13 +1,25 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import axiosClient from '../api/axiosClient.js';
 import { getToken } from '../utils/authStorage.js';
 
 export function useScoreSubmit(gameId) {
   const [result, setResult] = useState({ status: 'idle', message: '' });
   const requestInFlight = useRef(false);
+  const requestGeneration = useRef(0);
+  const activeRequest = useRef(null);
+
+  useEffect(() => () => {
+    requestGeneration.current += 1;
+    activeRequest.current?.abort();
+  }, []);
 
   const submitScore = useCallback(async (rawScore) => {
     if (requestInFlight.current) {
+      return;
+    }
+
+    if (!getToken()) {
+      setResult({ status: 'login_required', message: 'Log in to save your score' });
       return;
     }
 
@@ -24,17 +36,22 @@ export function useScoreSubmit(gameId) {
       return;
     }
 
-    if (!getToken()) {
-      setResult({ status: 'login_required', message: 'Log in to save your score' });
-      return;
-    }
-
     requestInFlight.current = true;
+    const generation = requestGeneration.current;
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setResult({ status: 'saving', message: 'Saving score...' });
     try {
-      await axiosClient.post('/api/scores', { game_id: gameId, score: value });
-      setResult({ status: 'saved', message: 'Score saved!' });
+      await axiosClient.post('/api/scores', { game_id: gameId, score: value }, {
+        signal: controller.signal
+      });
+      if (generation === requestGeneration.current) {
+        setResult({ status: 'saved', message: 'Score saved!' });
+      }
     } catch (error) {
+      if (generation !== requestGeneration.current) {
+        return;
+      }
       if (error.response?.status === 401) {
         setResult({
           status: 'login_required',
@@ -47,11 +64,18 @@ export function useScoreSubmit(gameId) {
         });
       }
     } finally {
-      requestInFlight.current = false;
+      if (generation === requestGeneration.current) {
+        requestInFlight.current = false;
+        activeRequest.current = null;
+      }
     }
   }, [gameId]);
 
   const reset = useCallback(() => {
+    requestGeneration.current += 1;
+    requestInFlight.current = false;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
     setResult({ status: 'idle', message: '' });
   }, []);
 

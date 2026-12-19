@@ -246,6 +246,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       secondsLeft: Math.ceil(START_TIME_MS / 1000),
       currentMode: GAME_STATES.MENU,
       gameState: GAME_STATES.ERROR,
+      phase: 'menu',
       error: 'Unable to initialize game canvas'
     });
     return {
@@ -370,7 +371,12 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       level: state.level,
       secondsLeft: Math.ceil(state.timeLeftMs / 1000),
       currentMode: state.gameState,
-      gameState: getPublicGameState()
+      gameState: getPublicGameState(),
+      phase: getPublicGameState() === GAME_STATES.MENU
+        ? 'menu'
+        : getPublicGameState() === GAME_STATES.GAME_OVER
+          ? 'over'
+          : 'playing'
     };
     if (lastEmittedState && Object.keys(nextState).every((key) => lastEmittedState[key] === nextState[key])) {
       return;
@@ -500,46 +506,6 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     drawImage(ctx, image, bounds.x, bounds.y, bounds.width, bounds.height);
   }
 
-  function drawMenu() {
-    ctx.save();
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
-    ctx.fillRect(54, 246, canvas.width - 108, 116);
-    ctx.fillStyle = '#f8fafc';
-    ctx.textAlign = 'center';
-    ctx.font = '700 24px Inter, system-ui, sans-serif';
-    ctx.fillText('Press F for Felix Mode', canvas.width / 2, 288);
-    ctx.fillText('Press R for Ralph Mode', canvas.width / 2, 322);
-    ctx.restore();
-  }
-
-  function drawWinOverlay() {
-    ctx.save();
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (assets.medals) {
-      const medalSize = 160;
-      const medalX = (canvas.width - medalSize) / 2;
-      const medalY = (canvas.height - medalSize) / 2 - 60;
-      ctx.drawImage(assets.medals, medalX, medalY, medalSize, medalSize);
-    }
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '800 28px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('YOU WIN! Press ENTER to Restart', canvas.width / 2, canvas.height / 2 + 90);
-    ctx.restore();
-  }
-
-  function drawGameOverOverlay() {
-    ctx.save();
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.68)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#ef4444';
-    ctx.font = '800 30px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('GAME OVER! Press ENTER to Restart', canvas.width / 2, canvas.height / 2);
-    ctx.restore();
-  }
-
   function drawLevelBanner() {
     const panelWidth = canvas.width * 0.82;
     const panelHeight = canvas.height * 0.62;
@@ -622,7 +588,6 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     drawBackground();
 
     if (state.gameState === GAME_STATES.MENU) {
-      drawMenu();
       return;
     }
 
@@ -634,9 +599,6 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       drawLevelBanner();
     }
 
-    if (state.gameState === GAME_STATES.GAME_OVER) {
-      drawGameOverOverlay();
-    }
   }
 
   function loop(timestamp) {
@@ -800,7 +762,8 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     level: 1,
     secondsLeft: Math.ceil(START_TIME_MS / 1000),
     currentMode: GAME_STATES.MENU,
-    gameState: GAME_STATES.LOADING
+    gameState: GAME_STATES.LOADING,
+    phase: 'menu'
   };
   onStateUpdate(lastEmittedState);
 
@@ -828,7 +791,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       if (disposed) {
         return;
       }
-      document.addEventListener('keydown', handleKeyDown, true);
+      document.addEventListener('keydown', handleKeyDown);
       keydownListenerAdded = true;
       state.rafId = window.requestAnimationFrame(loop);
     })
@@ -847,6 +810,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
         secondsLeft: Math.ceil(START_TIME_MS / 1000),
         currentMode: GAME_STATES.MENU,
         gameState: GAME_STATES.ERROR,
+        phase: 'menu',
         error: 'Failed to load game assets'
       };
       onStateUpdate(lastEmittedState);
@@ -854,10 +818,15 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
 
   return {
     restart() {
-      if (disposed || state.gameState !== GAME_STATES.GAME_OVER) {
+      if (disposed) {
         return;
       }
-      restartToMenu();
+      if (state.gameState === GAME_STATES.GAME_OVER) {
+        restartToMenu();
+      }
+      if (state.gameState === GAME_STATES.MENU) {
+        startMode(GAME_STATES.FELIX_MODE);
+      }
     },
     dispose() {
       if (disposed) {
@@ -868,7 +837,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       window.cancelAnimationFrame(state.rafId);
       state.rafId = 0;
       if (keydownListenerAdded) {
-        document.removeEventListener('keydown', handleKeyDown, true);
+        document.removeEventListener('keydown', handleKeyDown);
         keydownListenerAdded = false;
       }
       removeBgmGestureListeners();
