@@ -330,6 +330,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
 
   const state = {
     gameState: GAME_STATES.MENU,
+    mode: GAME_STATES.MENU,
     score: 0,
     level: 1,
     timeLeftMs: START_TIME_MS,
@@ -362,6 +363,16 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     return state.gameState;
   };
 
+  const getModeGameId = () => {
+    if (state.mode === GAME_STATES.FELIX_MODE) {
+      return 'game1-felix-fix';
+    }
+    if (state.mode === GAME_STATES.RALPH_MODE) {
+      return 'game1-felix-wreck';
+    }
+    return null;
+  };
+
   function emitStateUpdate() {
     if (disposed) {
       return;
@@ -371,6 +382,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       level: state.level,
       secondsLeft: Math.ceil(state.timeLeftMs / 1000),
       currentMode: state.gameState,
+      gameId: getModeGameId(),
       gameState: getPublicGameState(),
       phase: getPublicGameState() === GAME_STATES.MENU
         ? 'menu'
@@ -397,6 +409,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       return;
     }
     state.gameState = nextState;
+    state.mode = nextState;
     state.score = 0;
     state.level = 1;
     state.timeLeftMs = START_TIME_MS;
@@ -419,6 +432,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       return;
     }
     state.gameState = GAME_STATES.MENU;
+    state.mode = GAME_STATES.MENU;
     state.score = 0;
     state.level = 1;
     state.timeLeftMs = START_TIME_MS;
@@ -457,7 +471,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
       if (disposed) {
         return;
       }
-      onGameOver(state.score);
+      onGameOver(state.score, { gameId: getModeGameId() });
     });
   }
 
@@ -817,7 +831,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
     });
 
   return {
-    restart() {
+    restart(gameId) {
       if (disposed) {
         return;
       }
@@ -825,7 +839,7 @@ export function createEngine(canvas, { onStateUpdate = () => {}, onGameOver = ()
         restartToMenu();
       }
       if (state.gameState === GAME_STATES.MENU) {
-        startMode(GAME_STATES.FELIX_MODE);
+        startMode(gameId === 'game1-felix-wreck' ? GAME_STATES.RALPH_MODE : GAME_STATES.FELIX_MODE);
       }
     },
     dispose() {

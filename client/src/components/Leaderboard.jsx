@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import axiosClient from '../api/axiosClient.js';
+import { getLeaderboard } from '../api/scores.js';
 import { normalizeRows } from '../utils/leaderboard.js';
 
-export default function Leaderboard({ gameId, refreshKey }) {
+export default function Leaderboard({ gameId, refreshKey, title = 'Top 10' }) {
   const { user } = useAuth();
   const [rows, setRows] = useState([]);
   const [state, setState] = useState({ status: 'loading', message: '' });
@@ -13,9 +13,7 @@ export default function Leaderboard({ gameId, refreshKey }) {
     const controller = new AbortController();
     setState({ status: 'loading', message: '' });
 
-    axiosClient.get(`/api/scores/${encodeURIComponent(gameId)}`, {
-      signal: controller.signal
-    }).then(({ data }) => {
+    getLeaderboard(gameId, { signal: controller.signal }).then((data) => {
       if (controller.signal.aborted) {
         return;
       }
@@ -36,7 +34,7 @@ export default function Leaderboard({ gameId, refreshKey }) {
 
   return (
     <section className="leaderboard" aria-labelledby="leaderboard-title">
-      <h3 id="leaderboard-title" className="leaderboard__title">Top 10</h3>
+      <h3 id="leaderboard-title" className="leaderboard__title">{title}</h3>
       {state.status === 'loading' ? (
         <p className="leaderboard__message" role="status">Loading leaderboard...</p>
       ) : state.status === 'error' ? (
@@ -50,7 +48,7 @@ export default function Leaderboard({ gameId, refreshKey }) {
         <p className="leaderboard__message">No scores yet, be the first!</p>
       ) : (
         <ol className="leaderboard__rows">
-          {rows.map((row) => {
+          {rows.map((row, index) => {
             const isCurrentUser = Boolean(
               user?.username &&
               row.username.toLowerCase() === user.username.toLowerCase()
@@ -58,7 +56,7 @@ export default function Leaderboard({ gameId, refreshKey }) {
             return (
               <li
                 className={`leaderboard__row${isCurrentUser ? ' leaderboard__row--current' : ''}`}
-                key={`${row.rank}-${row.username}`}
+                key={`${row.rank}-${row.username}-${index}`}
               >
                 <span className="leaderboard__rank">{row.rank}.</span>
                 <span className="leaderboard__username">{row.username}</span>

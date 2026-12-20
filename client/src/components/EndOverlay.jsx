@@ -13,7 +13,10 @@ export default function EndOverlay({
   onPrimary,
   primaryLabel,
   onBack,
-  extra
+  extra,
+  leaderboardTitle,
+  secondaryLabel,
+  onSecondary
 }) {
   const primaryButtonRef = useRef(null);
 
@@ -40,14 +43,25 @@ export default function EndOverlay({
         <h2 className="end-overlay__title" id="end-overlay-title">{title}</h2>
         {subtitle ? <p className="end-overlay__subtitle">{subtitle}</p> : null}
         {mode === 'menu' ? (
-          <button
-            ref={primaryButtonRef}
-            className="end-overlay__button end-overlay__button--primary"
-            type="button"
-            onClick={onPrimary}
-          >
-            {primaryLabel}
-          </button>
+          <div className="end-overlay__actions">
+            <button
+              ref={primaryButtonRef}
+              className="end-overlay__button end-overlay__button--primary"
+              type="button"
+              onClick={onPrimary}
+            >
+              {primaryLabel}
+            </button>
+            {secondaryLabel && onSecondary ? (
+              <button
+                className="end-overlay__button end-overlay__button--back"
+                type="button"
+                onClick={onSecondary}
+              >
+                {secondaryLabel}
+              </button>
+            ) : null}
+          </div>
         ) : (
           <>
             <p className="end-overlay__final-score">
@@ -78,7 +92,11 @@ export default function EndOverlay({
                 </>
               )}
             </div>
-            <Leaderboard gameId={gameId} refreshKey={extra?.refreshKey ?? 0} />
+            <Leaderboard
+              gameId={gameId}
+              refreshKey={extra?.refreshKey ?? 0}
+              title={leaderboardTitle}
+            />
             <div className="end-overlay__actions">
               <button
                 ref={primaryButtonRef}

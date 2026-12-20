@@ -13,6 +13,9 @@ export default function Navbar() {
         <NavLink to="/" end>
           Lobby
         </NavLink>
+        <NavLink to="/leaderboard">
+          Leaderboard
+        </NavLink>
         {user ? (
           <>
             <span>Signed in as {user.username}</span>

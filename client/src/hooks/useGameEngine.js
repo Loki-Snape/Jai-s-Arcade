@@ -23,9 +23,9 @@ export function useGameEngine(createEngine, { onGameOver } = {}) {
           setStatus((previous) => ({ ...previous, ...next }));
         }
       },
-      onGameOver: (finalScore) => {
+      onGameOver: (...args) => {
         if (active) {
-          onGameOverRef.current?.(finalScore);
+          onGameOverRef.current?.(...args);
         }
       },
     });
@@ -40,7 +40,7 @@ export function useGameEngine(createEngine, { onGameOver } = {}) {
     };
   }, [createEngine]);
 
-  const restart = useCallback(() => engineRef.current?.restart?.(), []);
+  const restart = useCallback((...args) => engineRef.current?.restart?.(...args), []);
 
   return { canvasRef, status, restart };
 }

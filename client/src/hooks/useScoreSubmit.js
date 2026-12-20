@@ -13,7 +13,7 @@ export function useScoreSubmit(gameId) {
     activeRequest.current?.abort();
   }, []);
 
-  const submitScore = useCallback(async (rawScore) => {
+  const submitScore = useCallback(async (rawScore, gameIdOverride = gameId) => {
     if (requestInFlight.current) {
       return;
     }
@@ -42,7 +42,7 @@ export function useScoreSubmit(gameId) {
     activeRequest.current = controller;
     setResult({ status: 'saving', message: 'Saving score...' });
     try {
-      await axiosClient.post('/api/scores', { game_id: gameId, score: value }, {
+      await axiosClient.post('/api/scores', { game_id: gameIdOverride, score: value }, {
         signal: controller.signal
       });
       if (generation === requestGeneration.current) {
