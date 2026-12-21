@@ -1,17 +1,8 @@
 import { games } from '../data/games.js';
 import { pool } from '../config/db.js';
 
-const seedGames = games.flatMap((game) => (
-  game.id === 'game1-felix'
-    ? [
-        { ...game, id: 'game1-felix-fix' },
-        { ...game, id: 'game1-felix-wreck' }
-      ]
-    : [game]
-));
-
 try {
-  for (const game of seedGames) {
+  for (const game of games) {
     await pool.query(
       `INSERT INTO games (id, title, description, thumbnail_url)
        VALUES ($1, $2, $3, $4)
@@ -23,7 +14,7 @@ try {
     );
   }
 
-  console.log(`Upserted ${seedGames.length} games`);
+  console.log(`Upserted ${games.length} games`);
 } catch (error) {
   console.error('Failed to seed games:', error);
   process.exitCode = 1;

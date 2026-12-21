@@ -1,4 +1,5 @@
 import { pool } from '../config/db.js';
+import { games } from '../data/games.js';
 
 export async function submitScore(req, res) {
   const { game_id, score } = req.body ?? {};
@@ -39,8 +40,7 @@ export async function getLeaderboard(req, res) {
   const { game_id } = req.params;
 
   try {
-    const game = await pool.query('SELECT id FROM games WHERE id = $1', [game_id]);
-    if (game.rowCount === 0) {
+    if (!games.some((game) => game.id === game_id)) {
       return res.status(404).json({ message: 'Game not found' });
     }
 
