@@ -151,25 +151,32 @@ export default function Lobby() {
     off: '🔇 Music: OFF',
     waiting: '🔇 Music: click anywhere to start',
   }[musicState];
+  const compactMusicLabel = {
+    on: '🎵 ON',
+    off: '🔇 OFF',
+    waiting: '🔊'
+  }[musicState];
   const musicAriaLabel = musicState === 'on'
     ? 'Turn lobby music off'
     : musicState === 'off'
       ? 'Turn lobby music on'
       : 'Click anywhere to start lobby music';
+  const musicToggle = (
+    <button
+      type="button"
+      className="lobby-music-toggle"
+      onClick={handleMusicToggle}
+      aria-pressed={musicState === 'on'}
+      aria-label={musicAriaLabel}
+    >
+      <span className="lobby-music-toggle__wide">{musicLabel}</span>
+      <span className="lobby-music-toggle__compact" aria-hidden="true">{compactMusicLabel}</span>
+    </button>
+  );
 
   return (
     <main className="lobby-page-shell">
-      <button
-        type="button"
-        className="lobby-music-toggle"
-        onClick={handleMusicToggle}
-        aria-pressed={musicState === 'on'}
-        aria-label={musicAriaLabel}
-      >
-        {musicLabel}
-      </button>
-
-      <Navbar />
+      <Navbar musicToggle={musicToggle} />
       <header className="lobby-masthead">
         <p className="lobby-kicker">Press start</p>
         <h1 className="lobby-title">JAI&apos;S ARCADE</h1>

@@ -1,4 +1,4 @@
-export const games = [
+const gameEntries = [
   { id: 'game1-felix', slug: 'wreck-it-ralph-fix-it-felix', title: 'Wreck-It Ralph / Fix-It Felix', description: 'Choose Ralph or Felix and climb the building while dodging hazards.', thumbnail_url: '/assets/lobby/thumbnails/thumb_01_felix.png', theme: 'Classic Arcade Action', mechanics: 'Choose Ralph or Felix and climb the building while dodging hazards.' },
   { id: 'game2-sweeper', slug: 'spectral-sweeper', title: 'Spectral Sweeper', description: 'Collect residual energy while avoiding shadow entities.', thumbnail_url: '/assets/lobby/thumbnails/thumb_02_sweeper.png', theme: 'Paranormal Investigation', mechanics: 'Collect residual energy while avoiding shadow entities.' },
   { id: 'game3-minotaur', slug: 'labyrinth-of-the-minotaur', title: 'Labyrinth of the Minotaur', description: 'Guide a growing thread of light through a cursed maze.', thumbnail_url: '/assets/lobby/thumbnails/thumb_03_minotaur.png', theme: 'Greek Mythology', mechanics: 'Guide a growing thread of light through a cursed maze.' },
@@ -20,6 +20,19 @@ export const games = [
   { id: 'game19-shadow-jumper', slug: 'shadow-jumper', title: 'Shadow Jumper', description: 'Leap across disappearing platforms to gather light.', thumbnail_url: '/assets/lobby/thumbnails/thumb_19_shadowjumper.png', theme: 'Monochrome Dimension', mechanics: 'Leap across disappearing platforms to gather light.' },
   { id: 'game20-alchemists-cauldron', slug: 'alchemists-cauldron', title: "Alchemist's Cauldron", description: 'Aim potion shots and match colors to clear the screen.', thumbnail_url: '/assets/lobby/thumbnails/thumb_20_alchemistcauldron.png', theme: 'Magic Brewing', mechanics: 'Aim potion shots and match colors to clear the screen.' }
 ];
+
+// flip to 'ready' when a game ships
+const readyGameIds = new Set([
+  'game1-felix',
+  'game2-sweeper',
+  'game3-minotaur',
+  'game4-frequency-tuner'
+]);
+
+export const games = gameEntries.map((game) => ({
+  ...game,
+  status: readyGameIds.has(game.id) ? 'ready' : 'coming-soon'
+}));
 
 export function findGame(identifier) {
   return games.find((game) => game.slug === identifier || game.id === identifier);
