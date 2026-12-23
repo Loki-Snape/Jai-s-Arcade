@@ -608,7 +608,7 @@ input {
     padding: 9px 10px;
   }
 
-  .navbar__links {
+  .navbar nav.navbar__links {
     display: none;
     position: absolute;
     top: calc(100% + 8px);
@@ -626,7 +626,7 @@ input {
     box-shadow: 0 18px 40px rgba(2, 6, 23, 0.55);
   }
 
-  .navbar__links--open {
+  .navbar nav.navbar__links--open {
     display: flex;
   }
 
